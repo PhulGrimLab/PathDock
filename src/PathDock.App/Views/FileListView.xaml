@@ -17,6 +17,11 @@
     <ctl:PanelCard Header="{Binding CurrentFolderName}" Symbol="Folder24">
         <ctl:PanelCard.HeaderTrailing>
         <StackPanel Orientation="Horizontal">
+            <!-- 상위 폴더로 이동(주소 표시줄의 위로 버튼과 같은 동작). 새로 고침 버튼 왼쪽 -->
+            <ui:Button Padding="14,2" Margin="0,-4,4,-4" MinWidth="44" MinHeight="26" Height="26" VerticalAlignment="Center"
+                       Icon="{ui:SymbolIcon ArrowUp24}" Command="{Binding GoUpCommand}"
+                       ToolTip="{loc:T '상위 폴더', 'Parent folder'}"
+                       AutomationProperties.AutomationId="{Binding AutomationSuffix, StringFormat=ListUpButton{0}}" AutomationProperties.Name="{loc:T '상위 폴더', 'Parent folder'}" />
             <!-- 새로 고침: 이름 검색 앞의 녹색 버튼(F5와 같음, 폴더 크기도 다시 계산). 색은 PdRefresh*Brush(ThemeService) -->
             <ui:Button Padding="14,2" Margin="0,-4,0,-4" MinWidth="44" MinHeight="26" Height="26" VerticalAlignment="Center" BorderThickness="0"
                        Background="{DynamicResource PdRefreshBackgroundBrush}" MouseOverBackground="{DynamicResource PdRefreshHoverBrush}"

@@ -354,6 +354,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 _ = Drives.RefreshAsync();
             };
             pane.ErrorOccurred += Info.Show;
+            pane.DrivesRefreshRequested += () => _ = Drives.RefreshAsync();
             pane.Notified += Info.ShowSuccess;
             pane.SendPathsToTerminalRequested += SendPathsToTerminal;
             pane.ActivationRequested += () => ActivatePane(pane);

@@ -21,8 +21,8 @@
                    Icon="{ui:SymbolIcon ArrowUp24}" Command="{Binding GoUpCommand}" ToolTip="{loc:T '상위 폴더', 'Parent folder'}"
                    AutomationProperties.AutomationId="UpButton" AutomationProperties.Name="{loc:T '상위 폴더', 'Parent folder'}" />
         <ui:Button Grid.Column="3" Height="38" FontSize="22" BorderThickness="1" Background="{DynamicResource PdAddressBarBackgroundBrush}" BorderBrush="{DynamicResource PdAddressBarBorderBrush}" MouseOverBackground="{DynamicResource PdAddressBarBorderBrush}" Margin="3,0,0,0" HorizontalAlignment="Stretch" Padding="0"
-                   Icon="{ui:SymbolIcon ArrowClockwise24}" Command="{Binding RefreshCommand}"
-                   ToolTip="{loc:T '새로 고침 (F5) - 폴더 크기도 다시 계산', 'Refresh (F5) - recalculates folder sizes too'}"
+                   Icon="{ui:SymbolIcon ArrowClockwise24}" Command="{Binding RefreshWithDrivesCommand}"
+                   ToolTip="{loc:T '새로 고침 - 폴더 크기와 드라이브 용량도 다시 계산', 'Refresh - recalculates folder sizes and drive capacity too'}"
                    AutomationProperties.AutomationId="RefreshButton" AutomationProperties.Name="{loc:T '새로 고침', 'Refresh'}" />
     </Grid>
 </UserControl>

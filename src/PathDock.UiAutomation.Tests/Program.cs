@@ -909,6 +909,20 @@ var tests = new List<(string Name, Action Body)>
         app2.WaitUntil(() => PathOf(app2, "PathBar") == d[0] && PathOf(app2, "PathBar_P2") == d[1] && PathOf(app2, "PathBar_P3") == d[2] && PathOf(app2, "PathBar_P4") == parent,
             $"영역별 마지막 경로가 복원되지 않음: '{PathOf(app2, "PathBar")}' '{PathOf(app2, "PathBar_P2")}' '{PathOf(app2, "PathBar_P3")}' '{PathOf(app2, "PathBar_P4")}'");
     }),
+
+    ("PaneLayout_ListHeaderUpButton_GoesUp_OnlyForThatPane", () =>
+    {
+        string[] d = { MakeDir("pdA_listup"), MakeDir("pdB_listup"), MakeDir("pdC_listup"), MakeDir("pdD_listup") };
+        using var app = AppDriver.Launch(NewDataDir(null, "Off", d[0], "Quad", d));
+        app.WaitUntil(() => app.Exists("ListUpButton_P3"), "3번 영역 목록 머리글의 위로 버튼이 없음");
+        string parent = Path.GetDirectoryName(d[2])!;
+        app.Click("ListUpButton_P3");
+        app.WaitUntil(() => PathOf(app, "PathBar_P3") == parent, $"3번 영역이 상위 폴더로 가지 않음: '{PathOf(app, "PathBar_P3")}'");
+        if (PathOf(app, "PathBar") != d[0] || PathOf(app, "PathBar_P2") != d[1] || PathOf(app, "PathBar_P4") != d[3])
+        {
+            throw new TestFailedException("누르지 않은 영역이 함께 이동함");
+        }
+    }),
 };
 
 if (args.Length > 0 && args[0] == "--dump")

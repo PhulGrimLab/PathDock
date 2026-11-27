@@ -131,6 +131,9 @@ public sealed partial class ExplorerViewModel : ObservableObject, IPathSyncTarge
     /// <summary>이동 실패 등 사용자에게 보여줄 오류.</summary>
     public event Action<string>? ErrorOccurred;
 
+    /// <summary>새로 고침 버튼(이동 버튼 줄)이 드라이브 용량도 다시 읽어 달라고 요청한다(드라이브 목록은 MainViewModel이 갖는다).</summary>
+    public event Action? DrivesRefreshRequested;
+
     /// <summary>여러 영역이 동시에 보일 때 UI Automation ID가 겹치지 않도록 붙이는 접미사(첫 영역은 빈 문자열).</summary>
     public string AutomationSuffix { get; }
 
@@ -516,6 +519,14 @@ public sealed partial class ExplorerViewModel : ObservableObject, IPathSyncTarge
             _forceNextRecalc = true; // 새로 고침은 폴더 크기도 캐시를 무시하고 다시 계산한다.
             NavigateTo(_service.Current, ChangeOrigin.User);
         }
+    }
+
+    /// <summary>이동 버튼 줄의 새로 고침: 현재 폴더(크기 포함)와 함께 드라이브 용량도 갱신한다.</summary>
+    [RelayCommand]
+    private void RefreshWithDrives()
+    {
+        Refresh();
+        DrivesRefreshRequested?.Invoke();
     }
 
     /// <summary>폴더는 진입, 파일은 연결 프로그램으로 연다.</summary>
