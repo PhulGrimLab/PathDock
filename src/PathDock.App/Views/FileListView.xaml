@@ -8,6 +8,17 @@
     <UserControl.Resources>
         <!-- 열 머리글: 기본(굵은 14pt)보다 한 단계 작고 가벼운 글자로 정리 -->
         <BooleanToVisibilityConverter x:Key="BoolToVis" />
+        <!-- 목록 머리글의 위로 버튼: 활성일 때만 푸른색(이동 버튼 줄의 뒤로/앞으로/위로/새로 고침과 같은 색), 비활성은 기본 모양 -->
+        <Style x:Key="PdListUpButtonStyle" TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="True">
+                    <Setter Property="BorderThickness" Value="1" />
+                    <Setter Property="Background" Value="{DynamicResource PdAddressBarBackgroundBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource PdAddressBarBorderBrush}" />
+                    <Setter Property="MouseOverBackground" Value="{DynamicResource PdAddressBarBorderBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="PdHeaderStyle" TargetType="GridViewColumnHeader" BasedOn="{StaticResource UiGridViewColumnHeaderStyle}">
             <Setter Property="FontSize" Value="{DynamicResource PdFontSize}" />
             <Setter Property="FontWeight" Value="SemiBold" />
@@ -17,9 +28,12 @@
     <ctl:PanelCard Header="{Binding CurrentFolderName}" Symbol="Folder24">
         <ctl:PanelCard.HeaderTrailing>
         <StackPanel Orientation="Horizontal">
-            <!-- 상위 폴더로 이동(주소 표시줄의 위로 버튼과 같은 동작). 새로 고침 버튼 왼쪽 -->
+            <!-- 상위 폴더로 이동(주소 표시줄의 위로 버튼과 같은 동작). 새로 고침 버튼 왼쪽.
+                 올라갈 폴더가 있을 때(활성)는 맨 왼쪽 이동 버튼 줄과 같은 푸른색(PdAddressBar*Brush)으로 눈에 띄게 하고,
+                 최상위라 올라갈 곳이 없을 때(비활성)는 기본 버튼 모양을 유지한다. -->
             <ui:Button Padding="14,2" Margin="0,-4,4,-4" MinWidth="44" MinHeight="26" Height="26" VerticalAlignment="Center"
                        Icon="{ui:SymbolIcon ArrowUp24}" Command="{Binding GoUpCommand}"
+                       Style="{StaticResource PdListUpButtonStyle}"
                        ToolTip="{loc:T '상위 폴더', 'Parent folder'}"
                        AutomationProperties.AutomationId="{Binding AutomationSuffix, StringFormat=ListUpButton{0}}" AutomationProperties.Name="{loc:T '상위 폴더', 'Parent folder'}" />
             <!-- 새로 고침: 이름 검색 앞의 녹색 버튼(F5와 같음, 폴더 크기도 다시 계산). 색은 PdRefresh*Brush(ThemeService) -->
