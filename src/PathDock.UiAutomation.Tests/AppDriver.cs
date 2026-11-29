@@ -326,6 +326,32 @@ public sealed class AppDriver : IDisposable
         return list.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, text)) is not null;
     }
 
+    /// <summary>앱 프로세스가 아직 살아 있는지(충돌 여부 확인용).</summary>
+    public bool IsRunning => !_process.HasExited;
+
+    /// <summary>이미지 보기의 썸네일 목록에서 이름이 일치하는 항목을 찾는다. 목록이 가상화돼 있어 안 보이면 아래로 조금씩 스크롤하며 찾는다.</summary>
+    public AutomationElement FindThumbnail(string name)
+    {
+        AutomationElement list = Find("ImageThumbList");
+        var cond = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem), new PropertyCondition(AutomationElement.NameProperty, name));
+        AutomationElement? item = null;
+        var scroll = (ScrollPattern)list.GetCurrentPattern(ScrollPattern.Pattern);
+        if (scroll.Current.VerticallyScrollable)
+        {
+            scroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
+        }
+        WaitUntil(() =>
+        {
+            item = list.FindFirst(TreeScope.Descendants, cond);
+            if (item is null && scroll.Current.VerticallyScrollable && scroll.Current.VerticalScrollPercent < 100)
+            {
+                scroll.ScrollVertical(ScrollAmount.LargeIncrement);
+            }
+            return item is not null;
+        }, 30000, $"썸네일 항목 없음: {name}");
+        return item!;
+    }
+
     /// <summary>파일 목록 항목 이름을 화면 순서대로 돌려준다.</summary>
     public List<string> ListOrder()
     {

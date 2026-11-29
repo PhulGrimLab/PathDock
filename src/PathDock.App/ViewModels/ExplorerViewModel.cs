@@ -144,6 +144,7 @@ public sealed partial class ExplorerViewModel : ObservableObject, IPathSyncTarge
         _cache = cache;
         _dialogs = dialogs;
         UpdateHeaders();
+        ImageItems = new System.Windows.Data.ListCollectionView(Items) { Filter = o => o is FileItemViewModel f && f.IsImageFile };
         GreatGrandParent = new AncestorColumnViewModel("AncestorColumn_3" + automationSuffix, p => NavigateTo(p, ChangeOrigin.User), marksHiddenAncestors: true);
         GrandParent = new AncestorColumnViewModel("AncestorColumn_2" + automationSuffix, p => NavigateTo(p, ChangeOrigin.User));
         Parent = new AncestorColumnViewModel("AncestorColumn_1" + automationSuffix, p => NavigateTo(p, ChangeOrigin.User));
@@ -257,8 +258,10 @@ public sealed partial class ExplorerViewModel : ObservableObject, IPathSyncTarge
 
     private void ApplyListing(List<FileItem> items)
     {
+        string? keepImagePath = SelectedImage?.FullPath; // 목록을 바꾸면 썸네일 목록 선택이 풀리므로 미리 기억한다(이미지 보기 모드).
         FilterText = string.Empty; // 다른 폴더로 이동하면 검색을 해제한다(새로고침도 포함).
         Items.ReplaceAll(SortItems(items.Select(i => new FileItemViewModel(i))));
+        OnListingApplied(keepImagePath);
         PathText = _service.Current ?? string.Empty;
         OnPropertyChanged(nameof(CurrentFolderName));
         GoBackCommand.NotifyCanExecuteChanged();

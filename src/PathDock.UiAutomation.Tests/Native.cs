@@ -131,7 +131,7 @@ internal static class Native
     [StructLayout(LayoutKind.Sequential)]
     private struct Point { public int X, Y; }
 
-    private const uint MouseLeftDown = 0x0002, MouseLeftUp = 0x0004;
+    private const uint MouseLeftDown = 0x0002, MouseLeftUp = 0x0004, MouseWheel = 0x0800;
 
     /// <summary>
     /// 앱 창 위에서 왼쪽 버튼으로 끌어 놓는다(OS 마우스 입력). 시작 전과 이동 중에 앱 창이 앞에 있는지 확인하고, 아니면 버튼을 떼고 false를 돌려준다
@@ -172,6 +172,57 @@ internal static class Native
                 mouse_event(MouseLeftUp, 0, 0, 0, UIntPtr.Zero);
             }
             Thread.Sleep(200);
+            SetCursorPos(original.X, original.Y);
+        }
+    }
+
+    /// <summary>앱 창이 앞에 있을 때만 (x, y)에서 마우스 휠을 notches칸 돌린다(양수=위로/확대). 끝나면 커서를 원래 위치로 돌린다. 앞에 없으면 false.</summary>
+    public static bool Wheel(IntPtr appWindow, int x, int y, int notches)
+    {
+        GetCursorPos(out Point original);
+        try
+        {
+            if (GetForegroundWindow() != appWindow)
+            {
+                return false;
+            }
+            SetCursorPos(x, y);
+            Thread.Sleep(120);
+            int step = notches >= 0 ? 120 : -120;
+            for (int i = 0; i < Math.Abs(notches); i++)
+            {
+                mouse_event(MouseWheel, 0, 0, unchecked((uint)step), UIntPtr.Zero);
+                Thread.Sleep(80);
+            }
+            Thread.Sleep(150);
+            return true;
+        }
+        finally
+        {
+            SetCursorPos(original.X, original.Y);
+        }
+    }
+
+    /// <summary>앱 창이 앞에 있을 때만 (x, y)를 왼쪽 클릭한다. 끝나면 커서를 원래 위치로 돌린다. 앞에 없으면 false.</summary>
+    public static bool Click(IntPtr appWindow, int x, int y)
+    {
+        GetCursorPos(out Point original);
+        try
+        {
+            if (GetForegroundWindow() != appWindow)
+            {
+                return false;
+            }
+            SetCursorPos(x, y);
+            Thread.Sleep(120);
+            mouse_event(MouseLeftDown, 0, 0, 0, UIntPtr.Zero);
+            Thread.Sleep(60);
+            mouse_event(MouseLeftUp, 0, 0, 0, UIntPtr.Zero);
+            Thread.Sleep(200);
+            return true;
+        }
+        finally
+        {
             SetCursorPos(original.X, original.Y);
         }
     }

@@ -28,6 +28,11 @@
     <ctl:PanelCard Header="{Binding CurrentFolderName}" Symbol="Folder24">
         <ctl:PanelCard.HeaderTrailing>
         <StackPanel Orientation="Horizontal">
+            <!-- 이미지 보기 모드 켜기/끄기: 켜면 이 칸에 현재 폴더의 이미지를 왼쪽 세로 썸네일 목록 + 큰 그림으로 보여준다. 위로 버튼과는 간격을 더 둔다. -->
+            <ToggleButton Padding="14,2" Margin="0,-4,16,-4" MinWidth="44" MinHeight="26" Height="26" VerticalAlignment="Center"
+                             Content="{ui:SymbolIcon Image24}" IsChecked="{Binding IsImageViewMode, Mode=TwoWay}"
+                             ToolTip="{loc:T '이미지 보기 모드 - 이 폴더의 이미지를 썸네일 목록과 큰 그림으로 보기', 'Image view - show this folder''s images as thumbnails with a large preview'}"
+                             AutomationProperties.AutomationId="{Binding AutomationSuffix, StringFormat=ImageViewButton{0}}" AutomationProperties.Name="{loc:T '이미지 보기', 'Image view'}" />
             <!-- 상위 폴더로 이동(주소 표시줄의 위로 버튼과 같은 동작). 새로 고침 버튼 왼쪽.
                  올라갈 폴더가 있을 때(활성)는 맨 왼쪽 이동 버튼 줄과 같은 푸른색(PdAddressBar*Brush)으로 눈에 띄게 하고,
                  최상위라 올라갈 곳이 없을 때(비활성)는 기본 버튼 모양을 유지한다. -->
@@ -59,7 +64,18 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <ui:ListView x:Name="FileList" Grid.Row="0" Margin="4,4,4,0" BorderThickness="0" Background="Transparent" FontSize="{DynamicResource PdFontSize}"
+            <!-- 파일 목록과 이미지 보기는 같은 자리를 쓴다: 이미지 보기 모드가 켜지면 목록을 숨기고 이미지 보기를 보인다(요약 줄은 그대로). -->
+            <Grid Grid.Row="0">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsImageViewMode}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+            <ui:ListView x:Name="FileList" Margin="4,4,4,0" BorderThickness="0" Background="Transparent" FontSize="{DynamicResource PdFontSize}"
                          ItemsSource="{Binding Items}"
                          SelectedItem="{Binding SelectedItem}"
                          SelectionMode="Extended"
@@ -154,6 +170,84 @@
                     </ui:GridView>
                 </ui:ListView.View>
             </ui:ListView>
+            </Grid>
+
+            <!-- 이미지 보기: 왼쪽 세로 썸네일 목록(스크롤, 보이는 것만 만든다) + 오른쪽 큰 그림과 정보 줄 -->
+            <Grid x:Name="ImageViewRoot" Grid.Row="0" Margin="4,4,4,0" SizeChanged="OnImageViewSizeChanged"
+                  Visibility="{Binding IsImageViewMode, Converter={StaticResource BoolToVis}}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <ListBox x:Name="ImageThumbList" Grid.Column="0" Width="120" BorderThickness="0" Background="Transparent"
+                         ItemsSource="{Binding ImageItems}" SelectedItem="{Binding SelectedImage, Mode=TwoWay}"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Standard"
+                         AutomationProperties.AutomationId="{Binding AutomationSuffix, StringFormat=ImageThumbList{0}}"
+                         AutomationProperties.Name="{loc:T '썸네일 목록', 'Thumbnail list'}">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                            <Setter Property="Padding" Value="4" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate DataType="{x:Type vm:FileItemViewModel}">
+                            <StackPanel Loaded="OnThumbLoaded" Unloaded="OnThumbUnloaded">
+                                <Border Height="80" Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4">
+                                    <Image Source="{Binding Preview.Image}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                                </Border>
+                                <TextBlock Text="{Binding Name}" Margin="0,3,0,0" FontSize="{DynamicResource PdFontSize}"
+                                           TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <Grid Grid.Column="1" Margin="8,0,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <!-- 확대/축소 보기: 휠 확대·축소, 끌어서 이동, 작은 뷰, 배율 막대(맞춤/50/100/200/400% 버튼 + 슬라이더 + 퍼센트). 이미지가 없으면 숨긴다. -->
+                    <ctl:ImageZoomViewer x:Name="ImageZoom" Grid.Row="0"
+                                         Source="{Binding ViewedImage}" PixelWidth="{Binding ViewedPixelWidth}" PixelHeight="{Binding ViewedPixelHeight}"
+                                         ImageKey="{Binding SelectedImage.FullPath}" ImageName="{Binding SelectedImage.Name}"
+                                         AutomationSuffix="{Binding AutomationSuffix}"
+                                         HigherResolutionRequested="OnZoomHigherResolutionRequested">
+                        <ctl:ImageZoomViewer.Style>
+                            <Style TargetType="ctl:ImageZoomViewer">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasImages}" Value="False">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ctl:ImageZoomViewer.Style>
+                    </ctl:ImageZoomViewer>
+                    <!-- 이미지가 하나도 없는 폴더 안내 -->
+                    <TextBlock Grid.Row="0" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="{DynamicResource PdFontSize}"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="{loc:T '이 폴더에는 이미지가 없습니다', 'No images in this folder'}"
+                               AutomationProperties.AutomationId="{Binding AutomationSuffix, StringFormat=ImageViewEmpty{0}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasImages}" Value="False">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Grid.Row="1" Margin="0,6,0,0" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               FontSize="{DynamicResource PdFontSize}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="{Binding ViewedImageInfo}"
+                               AutomationProperties.AutomationId="{Binding AutomationSuffix, StringFormat=ImageViewInfo{0}}"
+                               AutomationProperties.Name="{Binding ViewedImageInfo}" />
+                </Grid>
+            </Grid>
 
             <!-- 요약 줄 -->
             <Border Grid.Row="1" Padding="12,6" BorderThickness="0,1,0,0"

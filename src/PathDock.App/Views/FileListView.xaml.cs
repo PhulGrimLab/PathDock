@@ -41,6 +41,69 @@ public partial class FileListView : UserControl
         NameColumn.Width = Math.Max(110, available);
     }
 
+    /// <summary>
+    /// 썸네일 항목이 화면에 만들어질 때(가상화: 보이는 것만 만들어진다) 썸네일을 비동기로 읽는다. 읽는 사이 항목이 사라졌다면 결과를 바로 놓는다.
+    /// 실패(손상·0바이트 등)하면 썸네일은 빈 칸으로 남고 앱은 계속 동작한다.
+    /// </summary>
+    private async void OnThumbLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: FileItemViewModel item } element)
+        {
+            return;
+        }
+        try
+        {
+            await item.LoadPreviewAsync();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return; // 읽을 수 없는 파일: 썸네일 없이 둔다.
+        }
+        if (!element.IsLoaded)
+        {
+            item.Preview = null; // 읽는 사이 화면 밖으로 밀려난 항목: 메모리에 남기지 않는다.
+        }
+        else
+        {
+            // 아직 보이는 항목: 썸네일 유지.
+        }
+    }
+
+    /// <summary>썸네일 항목이 화면 밖으로 밀려나면(가상화로 해제) 썸네일 그림을 놓아 수백~수천 장 폴더에서 메모리가 쌓이지 않게 한다. 다시 보이면 다시 읽는다.</summary>
+    private void OnThumbUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: FileItemViewModel item })
+        {
+            item.Preview = null;
+        }
+    }
+
+    /// <summary>확대 보기가 더 선명한 그림을 요청하면 ViewModel이 큰 그림을 다시 읽게 한다(읽기는 비동기, 실패하면 지금 그림 유지).</summary>
+    private async void OnZoomHigherResolutionRequested(int width)
+    {
+        if (Vm is { } vm)
+        {
+            try
+            {
+                await vm.LoadHigherResolutionAsync(width);
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException or OutOfMemoryException)
+            {
+                // 고해상도로 읽지 못함(메모리 부족 등): 지금 보이는 그림으로 계속 쓴다.
+            }
+        }
+    }
+
+    private const double ThumbListMinWidth = 96;
+    private const double ThumbListMaxWidth = 170;
+    private const double ThumbListWidthRatio = 0.26;
+
+    /// <summary>폴더 칸 폭에 비례해 썸네일 목록 폭을 정한다(좁은 칸에서도 큰 그림이 대부분을 차지하도록 최소·최대 폭으로 제한).</summary>
+    private void OnImageViewSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ImageThumbList.Width = Math.Clamp(Math.Round(e.NewSize.Width * ThumbListWidthRatio), ThumbListMinWidth, ThumbListMaxWidth);
+    }
+
     private ExplorerViewModel? Vm => DataContext as ExplorerViewModel;
 
     /// <summary>ViewModel이 바뀌면 정렬 표시를 갱신하도록 변경 알림을 구독한다.</summary>

@@ -22,6 +22,9 @@ public sealed record ImagePreview(BitmapSource Image, int PixelWidth, int PixelH
 public static class ImagePreviewService
 {
     public const int ThumbnailWidth = 240;
+
+    /// <summary>이미지 보기 모드의 큰 그림을 줄여 읽는 가로 상한(px). 넘치는 사진만 이 크기로 줄여 메모리를 아낀다.</summary>
+    public const int ViewerWidth = 1600;
     private static readonly PreviewCache<ImagePreview> Cache = new(40);
 
     public static async Task<ImagePreview?> LoadAsync(string path)
@@ -35,15 +38,28 @@ public static class ImagePreviewService
         {
             return cached;
         }
-        ImagePreview? loaded = await Task.Run(() => Read(path));
+        ImagePreview? loaded = await Task.Run(() => Read(path, ThumbnailWidth));
         if (loaded is not null)
         {
             Cache.Add(key, loaded);
         }
         return loaded;
     }
-    /// <summary>스레드 풀에서 실행: 원본 크기를 읽고, 가로가 넘치면 줄여서 디코딩한다. 손상/미지원 형식이면 null.</summary>
-    private static ImagePreview? Read(string path)
+
+    /// <summary>
+    /// 이미지 보기 모드에서 선택한 그림을 크게(기본 가로 <see cref="ViewerWidth"/>px까지, 확대로 더 필요하면 <paramref name="maxWidth"/>까지) 읽는다. 한 번에 하나만 쓰므로 캐시하지 않는다.
+    /// 호출은 UI 스레드에서 하고 읽기는 스레드 풀에서 한다. 읽을 수 없거나 너무 크면 null.
+    /// </summary>
+    public static async Task<ImagePreview?> LoadLargeAsync(string path, int maxWidth = ViewerWidth)
+    {
+        if (PreviewCache<ImagePreview>.KeyOf(path, ImagePreviewTypes.MaxFileBytes) is null)
+        {
+            return null;
+        }
+        return await Task.Run(() => Read(path, maxWidth));
+    }
+    /// <summary>스레드 풀에서 실행: 원본 크기를 읽고, 가로가 <paramref name="maxWidth"/>를 넘치면 줄여서 디코딩한다. 손상/미지원 형식이면 null.</summary>
+    private static ImagePreview? Read(string path, int maxWidth)
     {
         try
         {
@@ -62,9 +78,9 @@ public static class ImagePreviewService
                 image.BeginInit();
                 image.StreamSource = stream;
                 image.CacheOption = BitmapCacheOption.OnLoad; // 스트림을 닫아도 되도록 즉시 메모리로 읽는다.
-                if (width > ThumbnailWidth)
+                if (width > maxWidth)
                 {
-                    image.DecodePixelWidth = ThumbnailWidth;
+                    image.DecodePixelWidth = maxWidth;
                 }
                 image.EndInit();
             }

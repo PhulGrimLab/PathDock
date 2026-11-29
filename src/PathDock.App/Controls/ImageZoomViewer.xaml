@@ -1,0 +1,62 @@
+<UserControl x:Class="PathDock.App.Controls.ImageZoomViewer"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:PathDock.App.Localization"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+    <!-- 이미지 확대/축소 보기: 위쪽은 그림 영역(휠 확대·축소, 끌어서 이동, 오른쪽 위에 전체 중 보이는 부분을 알려 주는 작은 뷰),
+         아래쪽은 배율 막대(기본 배율 버튼 + 슬라이더 + 퍼센트 글자). 계산은 모두 코드 숨김(ImageZoomViewer.xaml.cs)에 있다. -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid x:Name="Viewport" Grid.Row="0" ClipToBounds="True" Background="Transparent"
+              SizeChanged="OnViewportSizeChanged"
+              MouseWheel="OnViewportMouseWheel"
+              MouseLeftButtonDown="OnViewportMouseDown"
+              MouseMove="OnViewportMouseMove"
+              MouseLeftButtonUp="OnViewportMouseUp">
+            <Image x:Name="Img" HorizontalAlignment="Left" VerticalAlignment="Top" Stretch="Fill" SnapsToDevicePixels="False">
+                <Image.RenderTransform>
+                    <TranslateTransform x:Name="Pan" />
+                </Image.RenderTransform>
+            </Image>
+
+            <!-- 작은 뷰: 확대되어 그림 일부만 보일 때만 나타난다. 흰 테두리 사각형이 지금 보이는 부분. 누르거나 끌면 그 위치로 이동 -->
+            <Border x:Name="MiniMap" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,8,0" Visibility="Collapsed"
+                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1"
+                    Background="#99000000" Padding="0" Cursor="Hand"
+                    MouseLeftButtonDown="OnMiniMapMouseDown" MouseMove="OnMiniMapMouseMove" MouseLeftButtonUp="OnMiniMapMouseUp">
+                <Grid x:Name="MiniMapContent">
+                    <Image x:Name="MiniImg" Stretch="Fill" IsHitTestVisible="False" RenderOptions.BitmapScalingMode="LowQuality" />
+                    <Canvas IsHitTestVisible="False">
+                        <Rectangle x:Name="MiniView" Stroke="White" StrokeThickness="1.5" Fill="#33FFFFFF" />
+                    </Canvas>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- 배율 막대(좁은 칸에서도 잘리지 않게 두 줄): 윗줄 슬라이더(로그 눈금) + 현재 배율, 아랫줄 기본 배율 버튼(좁으면 줄바꿈) -->
+        <StackPanel Grid.Row="1" Margin="0,6,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Slider x:Name="ZoomSlider" Grid.Column="0" Margin="4,0,8,0" VerticalAlignment="Center" Minimum="0" Maximum="1" Value="0"
+                        ValueChanged="OnSliderValueChanged" ToolTip="{loc:T '확대/축소 (마우스 휠도 가능)', 'Zoom (mouse wheel also works)'}" />
+                <TextBlock x:Name="PercentText" Grid.Column="1" MinWidth="52" TextAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+            </Grid>
+            <WrapPanel Margin="0,4,0,0" HorizontalAlignment="Center">
+                <ui:Button x:Name="FitButton" Padding="8,1" MinHeight="22" Height="22" Margin="0,0,3,3" Content="{loc:T '맞춤', 'Fit'}" Click="OnFitClick"
+                           ToolTip="{loc:T '창에 맞춤 (더블클릭: 맞춤 ↔ 100%)', 'Fit to window (double-click: fit ↔ 100%)'}" />
+                <ui:Button x:Name="Zoom50Button" Padding="8,1" MinHeight="22" Height="22" Margin="0,0,3,3" Content="50%" Click="OnPresetClick" Tag="0.5" />
+                <ui:Button x:Name="Zoom100Button" Padding="8,1" MinHeight="22" Height="22" Margin="0,0,3,3" Content="100%" Click="OnPresetClick" Tag="1" />
+                <ui:Button x:Name="Zoom200Button" Padding="8,1" MinHeight="22" Height="22" Margin="0,0,3,3" Content="200%" Click="OnPresetClick" Tag="2" />
+                <ui:Button x:Name="Zoom400Button" Padding="8,1" MinHeight="22" Height="22" Margin="0,0,0,3" Content="400%" Click="OnPresetClick" Tag="4" />
+            </WrapPanel>
+        </StackPanel>
+    </Grid>
+</UserControl>

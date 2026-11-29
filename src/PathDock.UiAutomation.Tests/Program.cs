@@ -40,6 +40,36 @@ string NewDataDir(string[]? favorites = null, string mode = "Bidirectional", str
 string PathOf(AppDriver app, string pathBarId) =>
     ((ValuePattern)app.Find(pathBarId).GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
 
+// 이미지 보기 시험 대상: Ella_3D_ModelMaker\assets 아래의 PNG가 많은 폴더(읽기만 한다. 없으면 시험 실패로 알린다).
+const string ImageAssetsRoot = @"C:\Works_PhulGrimLab\Ella_3D_ModelMaker\assets";
+string ImageAssetsFolder()
+{
+    string dir = Path.Combine(ImageAssetsRoot, "CH_EllaBody", "review", "17_bone_audit");
+    if (!Directory.Exists(dir))
+    {
+        throw new TestFailedException($"이미지 시험 폴더가 없음: {dir}");
+    }
+    return dir;
+}
+/// <summary>큰 그림이 칸을 채우는 비율: 그림은 비율을 지키며 칸에 맞춰지므로, 높이가 썸네일 목록(칸 높이와 같다) 대비 얼마나 되는지로 잰다(정보 줄 몫을 빼고 1에 가깝다).</summary>
+double ImageShare(AppDriver app)
+{
+    System.Windows.Rect viewer = app.Find("ImageViewer").Current.BoundingRectangle, thumbs = app.Find("ImageThumbList").Current.BoundingRectangle;
+    return Math.Max(viewer.Height / thumbs.Height, 0);
+}
+int PercentOf(AppDriver app) => int.Parse(app.Find("ImageZoomPercent").Current.Name.TrimEnd('%'));
+(double L, double T, double W, double H) MiniMapRect(AppDriver app)
+{
+    double[] v = app.Find("ImageMiniMap").Current.Name.Split(',').Select(x => double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+    return (v[0], v[1], v[2], v[3]);
+}
+void StartImageView(AppDriver app, string firstName)
+{
+    app.Toggle("ImageViewButton");
+    app.WaitUntil(() => app.Exists("ImageZoomPercent") && app.Find("ImageViewer").Current.Name == firstName && app.Find("ImageViewInfo").Current.Name.Contains('×'), "이미지 보기/배율 막대가 준비되지 않음");
+}
+string[] ImageNames(string dir) => Directory.GetFiles(dir, "*.png").Select(Path.GetFileName).OfType<string>().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray();
+
 var tests = new List<(string Name, Action Body)>
 {
     ("Favorites_Click_NavigatesExplorer", () =>
@@ -923,6 +953,253 @@ var tests = new List<(string Name, Action Body)>
             throw new TestFailedException("누르지 않은 영역이 함께 이동함");
         }
     }),
+
+    ("ImageView_Toggle_ShowsThumbnailsAndLargeImage_ThenBackToList", () =>
+    {
+        string dir = ImageAssetsFolder();
+        string[] names = ImageNames(dir);
+        using var app = AppDriver.Launch(NewDataDir(null, "Off", dir));
+        app.WaitUntil(() => app.Exists("FileList") && app.Exists("ImageViewButton"), "파일 목록/이미지 보기 버튼이 없음");
+        if (app.Exists("ImageThumbList"))
+        {
+            throw new TestFailedException("모드를 켜기 전에 썸네일 목록이 보임");
+        }
+        app.Toggle("ImageViewButton");
+        app.WaitUntil(() => app.Exists("ImageThumbList") && !app.Exists("FileList"), "이미지 보기가 켜지지 않거나 파일 목록이 안 숨겨짐");
+        string first = names[0];
+        app.WaitUntil(() => app.Find("ImageViewInfo").Current.Name.StartsWith($"1 / {names.Length} ·", StringComparison.Ordinal) && app.Find("ImageViewInfo").Current.Name.Contains('×'),
+            $"첫 이미지 정보 줄이 안 나옴: '{app.Find("ImageViewInfo").Current.Name}'");
+        if (app.Find("ImageViewer").Current.Name != first)
+        {
+            throw new TestFailedException($"큰 그림 대상이 첫 이미지가 아님: '{app.Find("ImageViewer").Current.Name}'");
+        }
+        // 큰 그림은 썸네일 목록 오른쪽에서 칸의 대부분을 차지해야 한다: 기본(작은) 창에서도 목록보다 넓고, 창을 키우면 목록 폭의 3배 이상.
+        System.Windows.Rect viewer = app.Find("ImageViewer").Current.BoundingRectangle, thumbs = app.Find("ImageThumbList").Current.BoundingRectangle;
+        if (viewer.Width < thumbs.Width * 1.2 || viewer.Left < thumbs.Right - 1)
+        {
+            throw new TestFailedException($"큰 그림 영역이 썸네일 목록보다 좁거나 목록 오른쪽이 아님: viewer={viewer} thumbs={thumbs}");
+        }
+        ((WindowPattern)app.Window.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Maximized);
+        app.WaitUntil(() => ImageShare(app) >= 0.8, $"창을 키워도 큰 그림이 칸의 대부분(80%)을 채우지 못함: {ImageShare(app):0.00}");
+        app.Toggle("ImageViewButton");
+        app.WaitUntil(() => app.Exists("FileList") && !app.Exists("ImageThumbList"), "모드를 끄면 파일 목록으로 돌아오지 않음");
+    }),
+
+    ("ImageView_SelectThumbnail_ShowsThatImage_AndListScrollsToLast", () =>
+    {
+        string dir = ImageAssetsFolder();
+        string[] names = ImageNames(dir);
+        if (names.Length < 20)
+        {
+            throw new TestFailedException($"스크롤 시험에는 이미지가 20장 이상 필요: {names.Length}장");
+        }
+        using var app = AppDriver.Launch(NewDataDir(null, "Off", dir));
+        app.Toggle("ImageViewButton");
+        AutomationElement list = app.Find("ImageThumbList");
+        var scroll = (ScrollPattern)list.GetCurrentPattern(ScrollPattern.Pattern);
+        app.WaitUntil(() => scroll.Current.VerticallyScrollable, "썸네일 목록이 세로로 스크롤되지 않음(항목이 가상화/스크롤 가능해야 함)");
+        if (scroll.Current.HorizontallyScrollable)
+        {
+            throw new TestFailedException("썸네일 목록이 가로로 스크롤됨(세로 목록이어야 함)");
+        }
+        // 가상화: 75장 전부가 한꺼번에 만들어지면 안 된다(화면에 보이는 몇 장만).
+        int realized = list.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)).Count;
+        if (realized >= names.Length)
+        {
+            throw new TestFailedException($"썸네일 항목이 전부 만들어짐(가상화 안 됨): {realized}/{names.Length}");
+        }
+        // 중간쯤을 선택한 뒤 맨 아래로 스크롤해 마지막 항목을 선택한다.
+        string mid = names[2];
+        AutomationElement midItem = app.FindThumbnail(mid);
+        ((SelectionItemPattern)midItem.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        app.WaitUntil(() => app.Find("ImageViewer").Current.Name == mid && app.Find("ImageViewInfo").Current.Name.StartsWith($"3 / {names.Length} ·", StringComparison.Ordinal),
+            $"3번째 썸네일을 골랐는데 큰 그림이 안 바뀜: '{app.Find("ImageViewer").Current.Name}' / '{app.Find("ImageViewInfo").Current.Name}'");
+        scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
+        string last = names[^1];
+        AutomationElement lastItem = app.FindThumbnail(last);
+        ((SelectionItemPattern)lastItem.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        app.WaitUntil(() => app.Find("ImageViewer").Current.Name == last && app.Find("ImageViewInfo").Current.Name.StartsWith($"{names.Length} / {names.Length} ·", StringComparison.Ordinal)
+                            && app.Find("ImageViewInfo").Current.Name.Contains('×'),
+            $"마지막 썸네일 선택 후 큰 그림/정보가 안 맞음: '{app.Find("ImageViewer").Current.Name}' / '{app.Find("ImageViewInfo").Current.Name}'");
+    }),
+
+    ("ImageView_KeyboardDown_SelectsNextThumbnail", () =>
+    {
+        string dir = ImageAssetsFolder();
+        string[] names = ImageNames(dir);
+        using var app = AppDriver.Launch(NewDataDir(null, "Off", dir));
+        app.Toggle("ImageViewButton");
+        app.WaitUntil(() => app.Find("ImageViewer").Current.Name == names[0], "첫 이미지가 선택되지 않음");
+        app.Activate();
+        ((SelectionItemPattern)app.FindThumbnail(names[0]).GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        app.FindThumbnail(names[0]).SetFocus();
+        Thread.Sleep(200);
+        System.Windows.Forms.SendKeys.SendWait("{DOWN}");
+        app.WaitUntil(() => app.Find("ImageViewer").Current.Name == names[1], $"아래 화살표 후 두 번째 이미지가 아님: '{app.Find("ImageViewer").Current.Name}'");
+    }),
+
+    ("ImageView_FolderWithoutImages_ShowsEmptyNotice_AndModeSurvivesNavigation", () =>
+    {
+        string empty = MakeDir("pdA_imgempty");
+        File.WriteAllText(Path.Combine(empty, "a.txt"), "x");
+        string dir = ImageAssetsFolder();
+        string[] names = ImageNames(dir);
+        using var app = AppDriver.Launch(NewDataDir(null, "Off", empty));
+        app.Toggle("ImageViewButton");
+        app.WaitUntil(() => app.Exists("ImageViewEmpty"), "이미지 없는 폴더에 안내 문구가 없음");
+        if (app.Find("ImageViewInfo").Current.Name.Length != 0)
+        {
+            throw new TestFailedException($"이미지가 없는데 정보 줄이 있음: '{app.Find("ImageViewInfo").Current.Name}'");
+        }
+        // 모드를 켠 채 이미지 폴더로 이동하면 모드가 유지되고 첫 이미지가 선택된다.
+        app.TypePath(dir);
+        app.WaitUntil(() => !app.Exists("ImageViewEmpty") && app.Exists("ImageThumbList") && app.Find("ImageViewer").Current.Name == names[0],
+            $"모드 유지/첫 이미지 선택 실패: '{app.Find("ImageViewer").Current.Name}'");
+    }),
+
+    ("ImageView_CorruptAndZeroByteImages_DoNotCrashApp", () =>
+    {
+        string dir = MakeDir("pdA_imgbad");
+        string good = Path.Combine(ImageAssetsFolder(), ImageNames(ImageAssetsFolder())[0]);
+        File.Copy(good, Path.Combine(dir, "b_good.png"));
+        File.WriteAllBytes(Path.Combine(dir, "a_zero.png"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(dir, "c_garbage.png"), Enumerable.Range(0, 5000).Select(i => (byte)(i * 31)).ToArray());
+        File.WriteAllText(Path.Combine(dir, "d_text.jpg"), "이건 이미지가 아닙니다");
+        using var app = AppDriver.Launch(NewDataDir(null, "Off", dir));
+        app.Toggle("ImageViewButton");
+        app.WaitUntil(() => app.Exists("ImageThumbList") && app.Find("ImageViewer").Current.Name == "a_zero.png", "첫 항목(0바이트)이 선택되지 않음");
+        string[] bad = { "a_zero.png", "c_garbage.png", "d_text.jpg" };
+        foreach (string name in bad)
+        {
+            ((SelectionItemPattern)app.FindThumbnail(name).GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+            app.WaitUntil(() => app.Find("ImageViewer").Current.Name == name && !app.Find("ImageViewInfo").Current.Name.Contains("…"),
+                $"손상 파일 처리가 끝나지 않음: {name} '{app.Find("ImageViewInfo").Current.Name}'");
+            string info = app.Find("ImageViewInfo").Current.Name;
+            if (info.Contains('×'))
+            {
+                throw new TestFailedException($"손상 파일인데 크기 정보가 나옴: {name} '{info}'");
+            }
+        }
+        ((SelectionItemPattern)app.FindThumbnail("b_good.png").GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        app.WaitUntil(() => app.Find("ImageViewer").Current.Name == "b_good.png" && app.Find("ImageViewInfo").Current.Name.Contains('×'), "손상 파일 뒤에 정상 이미지가 보이지 않음");
+        if (!app.IsRunning)
+        {
+            throw new TestFailedException("손상 이미지를 열자 앱이 종료됨");
+        }
+    }),
+
+    ("ImageZoom_PresetsAndSlider_ChangePercent_AndMiniMapOnlyWhenZoomed", () =>
+    {
+        string dir = ImageAssetsFolder();
+        string[] names = ImageNames(dir);
+        using var app = AppDriver.Launch(NewDataDir(null, "Off", dir));
+        StartImageView(app, names[0]);
+        int fit = PercentOf(app);
+        if (fit >= 100 || fit < 10)
+        {
+            throw new TestFailedException($"맞춤 배율이 예상 범위(10~99%)가 아님: {fit}%");
+        }
+        if (app.Exists("ImageMiniMap"))
+        {
+            throw new TestFailedException("맞춤 상태인데 작은 뷰가 보임");
+        }
+        app.Click("ImageZoom100");
+        app.WaitUntil(() => PercentOf(app) == 100 && app.Exists("ImageMiniMap"), $"100% 버튼 후 배율/작은 뷰가 안 맞음: {PercentOf(app)}%");
+        app.Click("ImageZoom400");
+        app.WaitUntil(() => PercentOf(app) == 400, $"400% 버튼이 안 먹음: {PercentOf(app)}%");
+        app.Click("ImageZoom200");
+        app.WaitUntil(() => PercentOf(app) == 200, $"200% 버튼이 안 먹음: {PercentOf(app)}%");
+        var slider = (RangeValuePattern)app.Find("ImageZoomSlider").GetCurrentPattern(RangeValuePattern.Pattern);
+        slider.SetValue(1);
+        app.WaitUntil(() => PercentOf(app) == 800, $"슬라이더 끝(최대)이 800%가 아님: {PercentOf(app)}%");
+        slider.SetValue(0);
+        app.WaitUntil(() => PercentOf(app) == fit && !app.Exists("ImageMiniMap"), $"슬라이더 처음(최소)이 맞춤이 아님: {PercentOf(app)}% (맞춤 {fit}%)");
+        app.Click("ImageZoom200");
+        app.Click("ImageZoomFit");
+        app.WaitUntil(() => PercentOf(app) == fit && !app.Exists("ImageMiniMap"), $"맞춤 버튼 후 맞춤 배율로 안 돌아옴: {PercentOf(app)}%");
+    }),
+
+    ("ImageZoom_MouseWheel_ZoomsInOut_MiniMapTracksPanAndMiniMapClick", () =>
+    {
+        string dir = ImageAssetsFolder();
+        string[] names = ImageNames(dir);
+        using var app = AppDriver.Launch(NewDataDir(null, "Off", dir));
+        StartImageView(app, names[0]);
+        int fit = PercentOf(app);
+        var hwnd = new IntPtr(app.Window.Current.NativeWindowHandle);
+        app.Activate();
+        System.Windows.Rect img = app.Find("ImageViewer").Current.BoundingRectangle;
+        int cx = (int)(img.Left + img.Width / 2), cy = (int)(img.Top + img.Height / 2);
+        if (!Native.Wheel(hwnd, cx, cy, 4))
+        {
+            throw new TestFailedException("앱 창이 앞에 없어 휠 입력을 못 함");
+        }
+        app.WaitUntil(() => PercentOf(app) > fit && app.Exists("ImageMiniMap"), $"휠을 위로 돌려도 확대되지 않음: {PercentOf(app)}% (맞춤 {fit}%)");
+        int zoomed = PercentOf(app);
+        app.Activate();
+        if (!Native.Wheel(hwnd, cx, cy, -12))
+        {
+            throw new TestFailedException("앱 창이 앞에 없어 휠 입력을 못 함(축소)");
+        }
+        app.WaitUntil(() => PercentOf(app) == fit && !app.Exists("ImageMiniMap"), $"휠을 아래로 돌려도 맞춤까지 축소되지 않음: {PercentOf(app)}% (확대 {zoomed}%)");
+
+        // 400%: 작은 뷰의 사각형은 전체의 일부이고, 처음에는 가운데에 있다.
+        app.Click("ImageZoom400");
+        app.WaitUntil(() => app.Exists("ImageMiniMap") && MiniMapRect(app).W < 0.9, "400%에서 작은 뷰 사각형이 안 나옴");
+        (double L, double T, double W, double H) mid = MiniMapRect(app);
+        if (Math.Abs(mid.L - (1 - mid.W) / 2) > 0.05)
+        {
+            throw new TestFailedException($"400% 시작 위치가 가운데가 아님: {mid}");
+        }
+        // 작은 뷰의 왼쪽 위 모서리를 누르면 그 위치로 이동한다.
+        System.Windows.Rect mini = app.Find("ImageMiniMap").Current.BoundingRectangle;
+        app.Activate();
+        Native.Click(hwnd, (int)(mini.Left + 6), (int)(mini.Top + 6));
+        app.WaitUntil(() => MiniMapRect(app).L < 0.05 && MiniMapRect(app).T < 0.05, $"작은 뷰를 눌러도 왼쪽 위로 이동하지 않음: {MiniMapRect(app)}");
+        // 그림 영역을 왼쪽으로 끌면 보이는 부분이 오른쪽으로 간다.
+        double before = MiniMapRect(app).L;
+        System.Windows.Rect view = app.Find("ImageViewer").Current.BoundingRectangle;
+        // 마우스 입력은 창이 앞에 없으면 무시되므로(Native.Drag가 false) 몇 번 다시 시도한다.
+        for (int attempt = 0; attempt < 3 && MiniMapRect(app).L <= before + 0.01; attempt++)
+        {
+            app.Activate();
+            Native.Drag(hwnd, (int)(view.Left + 110), (int)(view.Top + 60), (int)(view.Left + 30), (int)(view.Top + 60)); // 작은 칸 안(그림 영역 왼쪽 위 근처)에서만 끈다.
+            Thread.Sleep(300);
+        }
+        app.WaitUntil(() => MiniMapRect(app).L > before + 0.01, $"그림을 끌어도 보이는 부분이 안 움직임: {before:0.00} → {MiniMapRect(app).L:0.00}");
+    }),
+
+    ("ImageZoom_SelectingAnotherImage_ResetsToFit", () =>
+    {
+        string dir = ImageAssetsFolder();
+        string[] names = ImageNames(dir);
+        using var app = AppDriver.Launch(NewDataDir(null, "Off", dir));
+        StartImageView(app, names[0]);
+        int fit = PercentOf(app);
+        app.Click("ImageZoom200");
+        app.WaitUntil(() => PercentOf(app) == 200, "200%가 안 됨");
+        ((SelectionItemPattern)app.FindThumbnail(names[1]).GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        app.WaitUntil(() => app.Find("ImageViewer").Current.Name == names[1] && PercentOf(app) == fit && !app.Exists("ImageMiniMap"),
+            $"다른 이미지를 고르면 맞춤으로 돌아와야 함: {PercentOf(app)}% (맞춤 {fit}%)");
+    }),
+
+    ("ImageZoom_BigImage_LoadsHigherResolutionWhenZoomed", () =>
+    {
+        string dir = MakeDir("pdA_imgbig");
+        using (var bmp = new System.Drawing.Bitmap(4000, 3000))
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.SteelBlue);
+            g.FillEllipse(System.Drawing.Brushes.Orange, 500, 400, 3000, 2200);
+            bmp.Save(Path.Combine(dir, "big.png"), System.Drawing.Imaging.ImageFormat.Png);
+        }
+        using var app = AppDriver.Launch(NewDataDir(null, "Off", dir));
+        StartImageView(app, "big.png");
+        app.WaitUntil(() => app.Find("ImageViewer").Current.HelpText == "1600", $"기본 큰 그림은 1600px로 읽어야 함: '{app.Find("ImageViewer").Current.HelpText}'");
+        app.Click("ImageZoom100");
+        app.WaitUntil(() => PercentOf(app) == 100 && app.Find("ImageViewer").Current.HelpText == "4000",
+            $"100% 확대 시 원본 해상도(4000px)로 다시 읽어야 함: {PercentOf(app)}% '{app.Find("ImageViewer").Current.HelpText}'");
+    }),
 };
 
 if (args.Length > 0 && args[0] == "--dump")
@@ -940,6 +1217,12 @@ if (args.Length > 0 && args[0] == "--probe-f2")
 if (args.Length > 1 && args[0] == "--shot-about")
 {
     Probe.ShotAbout(NewDataDir(null, "Off", MakeDir("pdA_shot")), args[1]);
+    return 0;
+}
+
+if (args.Length > 1 && args[0] == "--shot-imageview")
+{
+    Probe.ShotImageView(NewDataDir(null, "Off", ImageAssetsFolder()), args[1]);
     return 0;
 }
 
