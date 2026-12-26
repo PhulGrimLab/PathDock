@@ -12,7 +12,7 @@ fn main() {
     let manifest = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.0.0.0" name="PathDock"/>
+  <assemblyIdentity version="1.0.0.0" name="PathDock.Rust"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="{level}" uiAccess="false"/></requestedPrivileges></security>
   </trustInfo>
@@ -38,8 +38,8 @@ fn main() {
     let escape = |p: &std::path::Path| p.display().to_string().replace('\\', "\\\\");
     let rc = format!(
         "#pragma code_page(65001)\n1 ICON \"{}\"\n1 24 \"{}\"\n1 VERSIONINFO\nFILEVERSION 1,0,0,0\nPRODUCTVERSION 1,0,0,0\nBEGIN\n\
-         BLOCK \"StringFileInfo\"\nBEGIN\nBLOCK \"040904b0\"\nBEGIN\nVALUE \"ProductName\", \"PathDock\"\n\
-         VALUE \"FileDescription\", \"PathDock\"\nVALUE \"CompanyName\", \"PhulgrimLab\"\nVALUE \"FileVersion\", \"1.0.0.0\"\n\
+         BLOCK \"StringFileInfo\"\nBEGIN\nBLOCK \"040904b0\"\nBEGIN\nVALUE \"ProductName\", \"PathDock Rust\"\n\
+         VALUE \"FileDescription\", \"PathDock Rust\"\nVALUE \"CompanyName\", \"PhulgrimLab\"\nVALUE \"FileVersion\", \"1.0.0.0\"\n\
          VALUE \"ProductVersion\", \"1.0.0\"\nEND\nEND\nBLOCK \"VarFileInfo\"\nBEGIN\nVALUE \"Translation\", 0x0409, 1200\nEND\nEND\n",
         escape(&icon),
         escape(&manifest_path)

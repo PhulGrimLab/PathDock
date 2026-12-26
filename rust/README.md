@@ -1,15 +1,16 @@
-# PathDock (Rust판)
+# PathDock Rust
 
 C#/WPF PathDock(`../src`)을 Rust(egui/eframe)로 옮긴 판이다. 원본 소스는 그대로 두었다.
+WPF판과 구별하도록 창 제목·제목 표시줄·정보 창은 `PathDock Rust`, 실행 파일은 `pathdock-rust.exe`다.
 
 ## 빌드와 실행
 
 ```powershell
 cd rust
-cargo build --release      # target\release\pathdock.exe (실행 시 관리자 권한 요구, 원본과 같음)
+cargo build --release      # target\release\pathdock-rust.exe (실행 시 관리자 권한 요구, 원본과 같음)
 cargo run                  # 디버그 빌드는 관리자 권한을 요구하지 않음
 cargo test                 # 단위 테스트 + 화면 없는 UI 테스트(실제 PowerShell/cmd 사용, 파일은 임시 폴더)
-cargo test -- --ignored    # 휴지통 삭제(항목 1개가 남음), 일반 권한 열기(관리자 셸에서, 콘솔 창이 잠깐 뜸)
+cargo test --lib -- --ignored    # 휴지통 삭제(항목 1개가 남음), 일반 권한 열기(관리자 셸에서, 콘솔 창이 잠깐 뜸)
 ```
 
 - 요구 사항: Windows 10 1809 이상, Rust stable(MSVC). 1.100.0에서 확인했다.
@@ -27,15 +28,19 @@ cargo test -- --ignored    # 휴지통 삭제(항목 1개가 남음), 일반 권
 
 ## 원본과 다른 점
 
-옮기지 않았거나 다르게 만든 것:
+화면 배치, 색, 치수는 WPF판 화면에 맞췄다(제목 표시줄도 직접 그린다). 옮기지 않았거나 다르게 만든 것:
 
-- 사용자 지정 제목 표시줄 → Windows 기본 제목 표시줄 + 그 아래 도구 줄. Mica 배경, 고대비 테마 추종 없음.
-- 시작 화면(스플래시) 없음.
+- Mica 배경, 고대비 테마 추종, 시작 화면(스플래시) 없음.
+- 설정/PC 정리/정보/확인 창은 별도 창이 아니라 앱 안에 겹쳐 뜬다(옮길 수 없음).
+- 최대화 버튼에 Windows 11 스냅 배치 메뉴가 뜨지 않음.
 - 목록 열 너비, 드라이브 열, 상위 폴더 열 너비를 끌어서 바꿀 수 없음(탐색기/터미널 높이 비율은 가능).
 - 목록에서 글자를 쳐서 항목 찾기 없음(Ctrl+F 검색 사용).
 - 이미지 보기에서 200% 이상일 때의 픽셀 그대로(최근접) 확대 없음.
 - 터미널의 기울임꼴 미표시, 굵은 글씨는 겹쳐 그려 흉내냄.
 - 접근성(화면 읽기) 이름이 일부 위젯에 없음.
+
+화면 비교용 그림은 `PATHDOCK_SHOTS=<저장 폴더>`, `PATHDOCK_SHOT_DIR=<보여 줄 폴더>`(안에 `src`, `pics` 폴더)를 지정하고
+`cargo test --bin pathdock-rust screenshots -- --ignored`로 만든다.
 
 ## 확인 상태
 

@@ -96,7 +96,6 @@ pub struct Pane {
     pub cancel: Arc<AtomicBool>,
     pub sort: Option<(SortKey, bool)>,
     pub filter: String,
-    pub filter_open: bool,
     pub focus_filter: bool,
     pub image_mode: bool,
     pub image_selected: usize,
@@ -123,7 +122,6 @@ impl Pane {
         } else {
             self.selected.clear();
             self.filter.clear();
-            self.filter_open = false;
             self.cursor = 0;
             self.anchor = 0;
             self.image_selected = 0;

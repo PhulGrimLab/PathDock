@@ -1,9 +1,10 @@
 //! 터미널 패널: 탭, 화면 그리기, 키/마우스/IME 입력.
 use crate::app::{Action, App};
 use crate::dialogs::Dialog;
+use crate::explorer_view::in_rect;
 use crate::style::{self, icon};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Event, FontId, ImeEvent, Key, Layout, Modifiers, PointerButton, Rect, RichText,
+    self, Align, Align2, Color32, CornerRadius, Event, FontId, ImeEvent, Key, Modifiers, PointerButton, Rect,
     Sense, Stroke, Ui, pos2, vec2,
 };
 use pathdock::settings::TerminalShell;
@@ -254,71 +255,118 @@ fn draw_line(painter: &egui::Painter, grid: &Grid, y: usize, cells: &[Cell], the
 }
 
 impl App {
-    pub fn terminal_panel(&mut self, ui: &mut Ui) {
-        self.terminal_header(ui);
-        if self.settings.terminal_collapsed || self.terminal.tabs.is_empty() {
+    /// 터미널 카드: 머리글(상태, 버튼) + 탭 줄 + 어두운 화면.
+    pub fn terminal_panel(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = style::of(ui);
+        let collapsed = self.settings.terminal_collapsed;
+        let shell = self.terminal.tabs.get(self.terminal.selected).map_or(self.settings.terminal_shell, |t| t.shell);
+        let title = if shell == TerminalShell::CommandPrompt {
+            loc::t("터미널 - 명령 프롬프트", "Terminal - Command Prompt")
+        } else {
+            loc::t("터미널 - PowerShell", "Terminal - PowerShell")
+        };
+        let title_width = style::text_width(ui, title, style::bold(style::font_size(ui)));
+        let room = (rect.width() - title_width - 50.0).max(0.0);
+        let card = style::card(ui, rect, icon::CONSOLE, title, room, p.card, p.card_header);
+        self.terminal_header(ui, card.header, card.header.left() + title_width + 30.0);
+        if collapsed || self.terminal.tabs.is_empty() || card.body.height() < 30.0 {
             return;
         }
-        ui.add_space(4.0);
-        self.terminal_grid(ui);
+        let strip_height = style::font_size(ui) + 15.0;
+        let strip = Rect::from_min_size(card.body.min, vec2(card.body.width(), strip_height));
+        self.tab_strip(ui, strip);
+        let screen = Rect::from_min_max(pos2(card.body.left(), strip.bottom()), card.body.max - vec2(0.0, 1.0));
+        in_rect(ui, screen, "terminal_screen", |ui| self.terminal_grid(ui));
     }
 
-    fn terminal_header(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let shell = self.terminal.tabs.get(self.terminal.selected).map_or(self.settings.terminal_shell, |t| t.shell);
-            let title = if shell == TerminalShell::CommandPrompt {
-                loc::t("터미널 - 명령 프롬프트", "Terminal - Command Prompt")
-            } else {
-                loc::t("터미널 - PowerShell", "Terminal - PowerShell")
-            };
-            ui.label(RichText::new(title).strong());
-            ui.add_space(8.0);
-            for i in 0..self.terminal.tabs.len() {
-                let tab = &self.terminal.tabs[i];
-                let selected = i == self.terminal.selected;
-                let running = if tab.is_running() { "● " } else { "" };
-                let response = ui.selectable_label(selected, format!("{running}{}", tab.title()));
-                if response.clicked() {
-                    self.actions.push(Action::SelectTab(i));
-                }
-                if response.middle_clicked() {
-                    self.actions.push(Action::CloseTab(i));
-                }
-                if ui
-                    .add(egui::Button::new(style::icon_text(icon::CLOSE, 9.0)).frame(false))
-                    .on_hover_text(loc::t("탭 닫기 (Ctrl+Shift+W)", "Close tab (Ctrl+Shift+W)"))
-                    .clicked()
-                {
+    fn terminal_header(&mut self, ui: &mut Ui, header: Rect, left: f32) {
+        let p = style::of(ui);
+        let collapsed = self.settings.terminal_collapsed;
+        let y = header.center().y - 10.0;
+        let mut right = header.right() + 6.0;
+        let chevron = if collapsed { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
+        let collapse = if collapsed { loc::t("터미널 펼치기", "Expand terminal") } else { loc::t("터미널 접기", "Collapse terminal") };
+        for (glyph, tip, fill, hover, action) in [
+            (chevron, collapse, 0x6A1B9A, 0x8E24AA, Action::ToggleTerminal),
+            (icon::SAVE, loc::t("터미널 내용을 파일로 저장", "Save terminal contents to a file"), 0x1565C0, 0x1E88E5, Action::SaveTerminal),
+            (icon::ERASER, loc::t("터미널 화면 지우기", "Clear terminal screen"), 0xC62828, 0xE53935, Action::ClearTerminal),
+        ] {
+            let rect = Rect::from_min_size(pos2(right - 50.0, y), vec2(50.0, 20.0));
+            let look = style::Look::filled(style::hex(fill), style::hex(hover));
+            if style::icon_button(ui, rect, "terminal_tool", glyph, 12.0, Color32::WHITE, look, true, tip).clicked() {
+                self.actions.push(action);
+            }
+            right -= 54.0;
+        }
+        let help = Rect::from_center_size(pos2(right - 12.0, header.center().y), vec2(18.0, 18.0));
+        style::icon_at(ui, help.center(), icon::HELP, 12.0, p.secondary);
+        ui.interact(help, ui.scope_id().with("terminal_help"), Sense::hover()).on_hover_text(loc::t(
+            "마우스 드래그: 글자 선택 (더블클릭: 단어)\nCtrl+C: 선택이 있으면 복사, 없으면 실행 중단\nCtrl+Shift+C: 복사\nCtrl+V: 붙여넣기\n우클릭: 선택이 있으면 복사, 없으면 붙여넣기\n휠: 지난 출력 보기",
+            "Mouse drag: select text (double-click: word)\nCtrl+C: copy if there is a selection, otherwise interrupt\nCtrl+Shift+C: copy\nCtrl+V: paste\nRight-click: copy if there is a selection, otherwise paste\nWheel: scroll back through output",
+        ));
+        let Some((text, highlight)) = self.terminal_status() else { return };
+        let font = if highlight { style::bold(style::font_size(ui)) } else { FontId::proportional(style::font_size(ui)) };
+        let color = if highlight { style::hex(0xF7B500) } else { p.secondary };
+        let area = Rect::from_min_max(pos2(left, header.top()), pos2((help.left() - 6.0).max(left), header.bottom()));
+        style::text(ui, area, &text, font, color, Align::Max);
+        let response = ui.interact(area, ui.scope_id().with("terminal_status"), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    }
+
+    fn tab_strip(&mut self, ui: &mut Ui, strip: Rect) {
+        let p = style::of(ui);
+        let size = style::font_size(ui);
+        ui.painter().rect_filled(strip, CornerRadius::ZERO, p.card_header);
+        ui.painter().hline(strip.x_range(), strip.bottom() - 0.5, Stroke::new(1.0, p.border));
+        let flat = style::Look { radius: 0, ..style::Look::flat(&p) };
+        let add = Rect::from_min_size(pos2(strip.right() - 34.0, strip.top()), vec2(34.0, strip.height() - 1.0));
+        let tip = loc::t("새 탭 (Ctrl+Shift+T)", "New tab (Ctrl+Shift+T)");
+        if style::icon_button(ui, add, "tab_add", icon::ADD, 12.0, p.text, flat, true, tip).clicked() {
+            self.actions.push(Action::NewTab);
+        }
+        let many = self.terminal.tabs.len() > 1;
+        let close_width = if many { 22.0 } else { 0.0 };
+        let room = (add.left() - strip.left()) / self.terminal.tabs.len().max(1) as f32;
+        let mut x = strip.left();
+        for i in 0..self.terminal.tabs.len() {
+            let tab = &self.terminal.tabs[i];
+            let selected = i == self.terminal.selected;
+            let running = if tab.is_running() { "● " } else { "" };
+            let title = format!("{running}{}", tab.title());
+            let cwd = tab.cwd().unwrap_or_else(|| tab.dir.clone());
+            let width = (style::text_width(ui, &title, FontId::proportional(size)) + 20.0).clamp(70.0, 170.0);
+            let width = width.min((room - close_width - 1.0).max(30.0));
+            let rect = Rect::from_min_size(pos2(x, strip.top()), vec2(width, strip.height() - 1.0));
+            let whole = rect.with_max_x(rect.right() + close_width);
+            if selected {
+                ui.painter().rect_filled(whole, CornerRadius::ZERO, p.control);
+            }
+            let response = style::button(ui, rect, ("tab", i), flat, true, &title);
+            style::text(ui, rect.shrink2(vec2(10.0, 0.0)), &title, FontId::proportional(size), p.text, Align::Center);
+            let response = response.on_hover_text(cwd);
+            if response.clicked() {
+                self.actions.push(Action::SelectTab(i));
+            }
+            if response.middle_clicked() {
+                self.actions.push(Action::CloseTab(i));
+            }
+            if many {
+                let close = Rect::from_min_size(pos2(rect.right(), strip.top() + 2.0), vec2(20.0, strip.height() - 5.0));
+                let tip = loc::t("탭 닫기 (Ctrl+Shift+W)", "Close tab (Ctrl+Shift+W)");
+                if style::icon_button(ui, close, "tab_close", icon::CLOSE, 9.0, p.text, flat, true, tip).clicked() {
                     self.actions.push(Action::CloseTab(i));
                 }
             }
-            if style::icon_button(ui, icon::ADD, loc::t("새 탭 (Ctrl+Shift+T)", "New tab (Ctrl+Shift+T)"), true).clicked() {
-                self.actions.push(Action::NewTab);
+            if selected {
+                ui.painter().hline(whole.x_range(), strip.bottom() - 1.0, Stroke::new(2.0, p.accent));
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let collapsed = self.settings.terminal_collapsed;
-                let glyph = if collapsed { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
-                let label = if collapsed { loc::t("펼치기", "Expand") } else { loc::t("접기", "Collapse") };
-                if style::colored_button(ui, glyph, label, style::hex(0x6A1B9A)).clicked() {
-                    self.actions.push(Action::ToggleTerminal);
-                }
-                if style::colored_button(ui, icon::SAVE, loc::t("저장", "Save"), style::hex(0x1565C0)).clicked() {
-                    self.actions.push(Action::SaveTerminal);
-                }
-                if style::colored_button(ui, icon::DELETE, loc::t("지우기", "Clear"), style::hex(0xC62828)).clicked() {
-                    self.actions.push(Action::ClearTerminal);
-                }
-                ui.label(style::icon_text(icon::HELP, 14.0)).on_hover_text(loc::t(
-                    "드래그: 선택 · 두 번 클릭: 단어 선택\nCtrl+C: 선택이 있으면 복사, 없으면 중단\nCtrl+Shift+C: 복사 · Ctrl+V: 붙여넣기\n오른쪽 클릭: 복사 또는 붙여넣기 · 휠: 지난 출력",
-                    "Drag: select · Double-click: select word\nCtrl+C: copy the selection, otherwise interrupt\nCtrl+Shift+C: copy · Ctrl+V: paste\nRight-click: copy or paste · Wheel: scroll back",
-                ));
-                self.terminal_status(ui);
-            });
-        });
+            x = whole.right() + 1.0;
+        }
     }
 
-    fn terminal_status(&mut self, ui: &mut Ui) {
-        let Some(tab) = self.terminal.tabs.get(self.terminal.selected) else { return };
+    /// (상태 글자, 이동 보류 중인지).
+    fn terminal_status(&self) -> Option<(String, bool)> {
+        let tab = self.terminal.tabs.get(self.terminal.selected)?;
         let mut highlight = false;
         let text = if let Some(code) = tab.exited {
             loc::ts(format!("터미널 종료됨 (코드 {code})"), format!("Terminal exited (code {code})"))
@@ -339,12 +387,7 @@ impl App {
         } else {
             loc::t("터미널 시작 중...", "Terminal starting...").into()
         };
-        let text = if highlight {
-            RichText::new(text).color(style::palette(ui.visuals().dark_mode).active_border)
-        } else {
-            RichText::new(text).weak()
-        };
-        ui.add(egui::Label::new(text).truncate());
+        Some((text, highlight))
     }
 
     fn terminal_grid(&mut self, ui: &mut Ui) {
@@ -355,10 +398,11 @@ impl App {
         if outer.height() < cell.y * 2.0 {
             return;
         }
-        let response = ui.allocate_rect(outer, Sense::click_and_drag());
-        ui.painter().rect_filled(outer, CornerRadius::same(2), style::argb(theme.background));
+        // 앞쪽 위젯 수가 바뀌어도 초점이 유지되도록 ID를 고정한다.
+        let response = ui.interact(outer, style::id("terminal_screen_input"), Sense::click_and_drag());
+        ui.painter().rect_filled(outer, CornerRadius::ZERO, style::argb(theme.background));
         let scrollbar = 10.0;
-        let inner = Rect::from_min_max(outer.min + vec2(6.0, 4.0), outer.max - vec2(scrollbar, 4.0));
+        let inner = Rect::from_min_max(outer.min + vec2(8.0, 6.0), outer.max - vec2(scrollbar, 6.0));
         let grid = Grid {
             origin: inner.min,
             cell,
@@ -481,7 +525,6 @@ impl App {
                     format!("{lines}줄을 붙여넣으면 줄바꿈 때문에 바로 실행됩니다. 계속할까요?\n\n{preview}{more}"),
                     format!("Pasting {lines} line(s) will run them immediately because of the line breaks. Continue?\n\n{preview}{more}"),
                 ),
-                loc::t("붙여넣기", "Paste"),
                 Action::PasteToTerminal(text),
             ));
         } else {

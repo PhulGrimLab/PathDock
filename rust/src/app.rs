@@ -141,6 +141,8 @@ pub struct App {
     pub quit_confirmed: bool,
     /// 앱이 사는 동안 단일 실행 표시를 유지한다.
     _single: Option<win::SingleInstance>,
+    logo: Option<egui::TextureHandle>,
+    build_date: Option<String>,
 }
 
 fn depth(layout: ExplorerLayout) -> usize {
@@ -251,6 +253,8 @@ impl App {
             actions: Vec::new(),
             ctrl_seen: Instant::now() - Duration::from_secs(60),
             quit_confirmed: false,
+            logo: None,
+            build_date: None,
             _single: single,
         };
         app.load_visible();
@@ -272,6 +276,28 @@ impl App {
             Some(p) if paths::dir_exists_with_timeout(p, Duration::from_secs(2)) => p.clone(),
             _ => win::user_profile(),
         }
+    }
+
+    /// 제목 표시줄의 로고(처음 쓸 때 한 번 만든다).
+    pub fn logo(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
+        self.logo
+            .get_or_insert_with(|| {
+                let bytes = include_bytes!("../../src/PathDock.App/Assets/PathDock.png");
+                let image = image::load_from_memory(bytes).map(|i| i.resize(32, 32, image::imageops::FilterType::Lanczos3).to_rgba8());
+                let image = image.map_or_else(
+                    |_| egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT),
+                    |i| egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i),
+                );
+                ctx.load_texture("logo", image, egui::TextureOptions::LINEAR)
+            })
+            .clone()
+    }
+
+    /// 실행 파일을 만든 날짜(제목 표시줄의 "빌드").
+    pub fn build_date(&mut self) -> String {
+        self.build_date
+            .get_or_insert_with(|| crate::dialogs::build_time().chars().take(10).collect())
+            .clone()
     }
 
     pub fn visible_panes(&self) -> Vec<usize> {
@@ -529,7 +555,6 @@ impl App {
                                 format!("{what}을 영구 삭제합니다. 되돌릴 수 없습니다. 계속할까요?"),
                                 format!("Permanently delete {what}? This cannot be undone."),
                             ),
-                            loc::t("비우기", "Empty"),
                             Action::EmptyRecycleBin,
                         ));
                     }
@@ -739,7 +764,6 @@ impl App {
                 self.dialog = Some(Dialog::confirm(
                     loc::t("삭제 확인", "Confirm delete"),
                     message,
-                    loc::t("삭제", "Delete"),
                     Action::DeleteConfirmed(items),
                 ));
             }
@@ -872,7 +896,6 @@ impl App {
                             "이 탭에서 명령이 실행 중입니다. 닫으면 그 작업이 끝납니다. 닫을까요?",
                             "A command is running in this tab. Closing the tab ends it. Close it?",
                         ),
-                        loc::t("닫기", "Close"),
                         Action::CloseTabConfirmed(i),
                     ));
                 } else {

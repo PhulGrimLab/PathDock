@@ -270,3 +270,63 @@ fn keys_in_a_confirm_dialog_do_not_reach_the_shell() {
     f.harness.run_steps(3);
     assert!(f.app().terminal.session().unwrap().state().idle, "Enter가 셸에 전달되었다");
 }
+
+/// 화면 확인용 그림을 만든다(화면 없이 렌더링).
+/// `PATHDOCK_SHOTS=<폴더>`와 `PATHDOCK_SHOT_DIR=<보여 줄 폴더>`를 지정하고 `cargo test screenshots -- --ignored`.
+#[test]
+#[ignore]
+fn screenshots() {
+    let out = PathBuf::from(std::env::var("PATHDOCK_SHOTS").expect("PATHDOCK_SHOTS"));
+    let demo = std::env::var("PATHDOCK_SHOT_DIR").expect("PATHDOCK_SHOT_DIR");
+    let sub = paths::join(&demo, "src");
+    let pics = paths::join(&demo, "pics");
+    let shot = |name: &str, layout: &str, theme: &str, first: &str, act: &dyn Fn(&mut App)| {
+        let dir = std::env::temp_dir().join(format!("pathdock-shot-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = serde_json::json!({
+            "PanePaths": [first, sub, demo, sub], "LastPath": first, "Layout": layout, "Theme": theme, "Language": "ko",
+            "Favorites": [{"Name": "demo", "Path": demo}],
+        });
+        std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
+        loc::apply_code("ko");
+        let service = SettingsService::new(&dir);
+        let settings = service.load();
+        let mut init = Some((settings, service, dir.clone()));
+        let mut harness = Harness::builder().with_size(egui::vec2(1500.0, 920.0)).with_step_dt(0.02).with_accessibility_check(false).wgpu().build_ui_state(
+            move |ui, app: &mut Option<App>| {
+                if let Some((settings, service, data)) = init.take() {
+                    *app = Some(App::new(ui.ctx().clone(), 0, settings, service, None, &data));
+                    return;
+                }
+                let app = app.as_mut().unwrap();
+                app.poll();
+                app.draw(ui);
+                app.run_actions();
+            },
+            None,
+        );
+        let run = |harness: &mut Harness<'static, Option<App>>, seconds: f32| {
+            let start = Instant::now();
+            while start.elapsed().as_secs_f32() < seconds {
+                harness.step();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        run(&mut harness, 2.5);
+        act(harness.state_mut().as_mut().unwrap());
+        run(&mut harness, 2.5);
+        harness.render().expect("렌더링").save(out.join(format!("{name}.png"))).unwrap();
+        harness.state_mut().take().unwrap().terminal.tabs.clear();
+        let _ = std::fs::remove_dir_all(&dir);
+    };
+    shot("r_single", "Single", "Dark", &demo, &|_| {});
+    shot("r_quad", "Quad", "Light", &demo, &|_| {});
+    shot("r_dual", "Dual", "Dark", &demo, &|_| {});
+    shot("r_image", "Single", "Dark", &pics, &|a| a.panes[0].image_mode = true);
+    shot("r_settings", "Single", "Dark", &demo, &|a| a.actions.push(Action::OpenSettings));
+    shot("r_cleanup", "Single", "Dark", &demo, &|a| a.actions.push(Action::OpenCleanup));
+    shot("r_about", "Single", "Dark", &demo, &|a| a.actions.push(Action::OpenAbout));
+    shot("r_confirm", "Single", "Light", &demo, &|a| {
+        a.dialog = Some(Dialog::confirm("삭제", "'data.bin'을(를) 휴지통으로 보낼까요?", Action::Quit));
+    });
+}

@@ -7,6 +7,10 @@ authors = ["PhulgrimLab"]
 description = "Folder favorites, file explorer and embedded terminal in one window"
 build = "build.rs"
 
+[[bin]]
+name = "pathdock-rust"
+path = "src/main.rs"
+
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
 serde = { version = "1", features = ["derive"] }
@@ -46,7 +50,7 @@ features = [
 ]
 
 [dev-dependencies]
-egui_kittest = "0.38"
+egui_kittest = { version = "0.38", features = ["wgpu"] }
 
 [build-dependencies]
 embed-resource = "3"

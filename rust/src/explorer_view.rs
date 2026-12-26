@@ -1,4 +1,4 @@
-//! 탐색 영역 그리기: 이동 버튼과 드라이브, 탐색 창(주소창, 상위 폴더 열, 파일 목록, 이미지 보기), 목록 단축키.
+//! 탐색 영역 그리기: 드라이브, 폴더 영역(주소창, 상위 폴더 열, 파일 목록, 이미지 보기), 목록 단축키.
 use crate::app::{Action, App};
 use crate::images::{Preview, THUMBNAIL, VIEWER, VIEWER_MAX};
 use crate::style::{self, icon};
@@ -23,45 +23,20 @@ pub fn in_rect(ui: &mut Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::D
     });
 }
 
-fn clipped_text(ui: &Ui, rect: Rect, text: &str, color: Color32, right: bool) {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::single_section(text.to_string(), egui::TextFormat::simple(font, color));
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(0.0));
-    let galley = ui.painter().layout_job(job);
-    let x = if right { rect.right() - galley.size().x } else { rect.left() };
-    ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
-}
+const ROW_HEIGHT: f32 = 29.0;
 
 impl App {
-    /// 왼쪽 열: 이동 버튼과 드라이브.
-    pub fn sidebar(&mut self, ui: &mut Ui) {
+    /// 왼쪽 열: 드라이브 카드 묶음.
+    pub fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = style::of(ui);
         let a = self.active;
-        let dark = ui.visuals().dark_mode;
-        ui.horizontal(|ui| {
-            let pane = &self.panes[a];
-            let (back, forward) = (pane.history.can_back(), pane.history.can_forward());
-            let up = paths::parent(pane.path()).is_some();
-            if style::icon_button(ui, icon::BACK, loc::t("뒤로", "Back"), back).clicked() {
-                self.actions.push(Action::Back(a));
-            }
-            if style::icon_button(ui, icon::FORWARD, loc::t("앞으로", "Forward"), forward).clicked() {
-                self.actions.push(Action::Forward(a));
-            }
-            if style::icon_button(ui, icon::UP, loc::t("상위 폴더", "Up one level"), up).clicked() {
-                self.actions.push(Action::Up(a));
-            }
-            if style::colored_button(ui, icon::REFRESH, "", style::hex(0x2E7D32))
-                .on_hover_text(loc::t("새로 고침 (F5)", "Refresh (F5)"))
-                .clicked()
-            {
-                self.actions.push(Action::Refresh(a));
-            }
-        });
-        ui.add_space(6.0);
-        let fill = style::palette(dark).drive_bg;
-        egui::Frame::NONE.fill(fill).corner_radius(2).inner_margin(6).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            ScrollArea::vertical().id_salt("drives").show(ui, |ui| {
+        let size = style::font_size(ui);
+        let card = style::card(ui, rect, icon::DRIVE, loc::t("드라이브", "Drives"), 0.0, p.drive_bg, p.drive_header);
+        in_rect(ui, card.body.shrink2(vec2(5.0, 6.0)), "drive_list", |ui| {
+            ScrollArea::vertical().id_salt("drives").auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let current = paths::root_len(self.panes[a].path());
+                let current = self.panes[a].path().get(..current).unwrap_or("").to_string();
                 for drive in &self.drives {
                     let glyph = match drive.kind {
                         DriveKind::Network => icon::NETWORK,
@@ -69,162 +44,189 @@ impl App {
                         DriveKind::CdRom => icon::CD,
                         _ => icon::DRIVE,
                     };
+                    let letter = drive.root.trim_end_matches('\\');
                     let title = if drive.label.is_empty() {
-                        drive.root.trim_end_matches('\\').to_string()
+                        match drive.kind {
+                            DriveKind::Network => format!("{letter} ({})", loc::t("네트워크 드라이브", "Network drive")),
+                            DriveKind::Removable => format!("{letter} ({})", loc::t("이동식 디스크", "Removable disk")),
+                            DriveKind::CdRom => format!("{letter} ({})", loc::t("CD/DVD 드라이브", "CD/DVD drive")),
+                            _ => format!("{letter} ({})", loc::t("로컬 디스크", "Local Disk")),
+                        }
                     } else {
-                        format!("{} ({})", drive.label, drive.root.trim_end_matches('\\'))
+                        format!("{letter} ({})", drive.label)
                     };
-                    let card = ui
-                        .scope_builder(UiBuilder::new().id_salt(&drive.root).sense(Sense::click()), |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(style::icon_text(glyph, 16.0));
-                                ui.add(egui::Label::new(title).truncate());
-                            });
-                            let low = drive.used_ratio() >= 0.9;
-                            let color = if low { style::hex(0xE5484D) } else { style::hex(0x3B9EF5) };
-                            ui.add(egui::ProgressBar::new(drive.used_ratio() as f32).desired_height(6.0).fill(color));
-                            let text = if drive.total == 0 {
-                                loc::t("준비되지 않음", "Not ready").to_string()
-                            } else {
-                                let (free, total) = (explorer::format_size(drive.free), explorer::format_size(drive.total));
-                                loc::ts(format!("{free} 남음 / {total}"), format!("{free} free of {total}"))
-                            };
-                            ui.label(RichText::new(text).weak().small());
-                        })
-                        .response;
-                    if card.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    let detail = if drive.total == 0 {
+                        loc::t("준비되지 않음", "Not ready").to_string()
+                    } else {
+                        let used = explorer::format_size(drive.total.saturating_sub(drive.free));
+                        let total = explorer::format_size(drive.total);
+                        let percent = drive.used_ratio() * 100.0;
+                        loc::ts(format!("{used} 사용 / {total} ({percent:.0}%)"), format!("{used} of {total} used ({percent:.0}%)"))
+                    };
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), size + 54.0), Sense::click());
+                    let selected = drive.root.eq_ignore_ascii_case(&current);
+                    let fill = if response.hovered() { p.control_hover } else { p.drive_card };
+                    let stroke = if selected { Stroke::new(2.0, p.accent) } else { Stroke::new(1.0, p.border) };
+                    ui.painter().rect(rect, CornerRadius::same(2), fill, stroke, StrokeKind::Inside);
+                    let inner = rect.shrink2(vec2(11.0, 8.0));
+                    style::icon_at(ui, pos2(inner.left() + 7.0, inner.top() + 9.0), glyph, 15.0, p.accent_text);
+                    let line = Rect::from_min_size(pos2(inner.left() + 22.0, inner.top()), vec2(inner.width() - 22.0, 18.0));
+                    style::text(ui, line, &title, style::bold(size), p.text, Align::Min);
+                    let color = if drive.used_ratio() >= 0.9 { style::hex(0xE5484D) } else { p.accent_bar };
+                    let meter = Rect::from_min_size(pos2(inner.left(), inner.top() + 24.0), vec2(inner.width(), 4.0));
+                    style::bar(ui, meter, drive.used_ratio() as f32, color);
+                    let line = Rect::from_min_size(pos2(inner.left(), meter.bottom() + 4.0), vec2(inner.width(), 16.0));
+                    style::text(ui, line, &detail, egui::FontId::proportional(size - 1.0), p.secondary, Align::Min);
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
+                    if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(detail).clicked() {
                         self.actions.push(Action::Navigate(a, drive.root.clone()));
                     }
-                    ui.add_space(8.0);
                 }
             });
         });
     }
 
-    /// 탐색 창 배치: 1개 / 좌우 2개 / 2×2.
+    /// 폴더 영역 배치: 경로 탭(주소창)과 카드. 한 경로 / 2묶음 / 4분할.
     pub fn pane_area(&mut self, ui: &mut Ui, area: Rect) {
-        let gap = 8.0;
+        let p = style::of(ui);
         let visible = self.visible_panes();
         let columns = if visible.len() > 1 { 2 } else { 1 };
         let rows = if visible.len() > 2 { 2 } else { 1 };
-        let size = vec2(
-            (area.width() - gap * (columns - 1) as f32) / columns as f32,
-            (area.height() - gap * (rows - 1) as f32) / rows as f32,
-        );
+        // 2묶음은 8, 4분할은 16(가운데에 가는 선).
+        let gap = if rows > 1 { 16.0 } else { 8.0 };
+        let tab = 38.0;
+        let width = ((area.width() - gap * (columns - 1) as f32) / columns as f32).floor();
+        let top = area.top() + tab + 8.0;
+        let height = ((area.bottom() - top - (rows - 1) as f32 * (gap + tab + 8.0)) / rows as f32).floor();
         for (slot, pane) in visible.iter().copied().enumerate() {
-            let min = area.min + vec2((slot % columns) as f32 * (size.x + gap), (slot / columns) as f32 * (size.y + gap));
-            let rect = Rect::from_min_size(min, size);
-            let inner = rect.shrink(4.0);
-            in_rect(ui, inner, ("pane", pane), |ui| self.pane_ui(ui, pane));
-            if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {
+            let (column, row) = (slot % columns, slot / columns);
+            let x = area.left() + column as f32 * (width + gap);
+            let y = area.top() + row as f32 * (tab + 8.0 + height + gap);
+            let address = Rect::from_min_size(pos2(x, y), vec2(width, tab));
+            let card = Rect::from_min_size(pos2(x, y + tab + 8.0), vec2(width, height));
+            self.address_bar(ui, pane, address);
+            self.pane_ui(ui, pane, card);
+            if ui.rect_contains_pointer(card.union(address).expand(4.0)) && ui.input(|i| i.pointer.any_pressed()) {
                 self.actions.push(Action::Activate(pane));
             }
             if visible.len() > 1 && pane == self.active {
-                let color = style::palette(ui.visuals().dark_mode).active_border;
-                ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(2.0, color), StrokeKind::Inside);
+                ui.painter().rect_stroke(card.expand(4.0), CornerRadius::same(4), Stroke::new(3.0, p.active_border), StrokeKind::Inside);
+            }
+        }
+        if rows > 1 {
+            ui.painter().vline(area.left() + width + gap / 2.0, area.y_range(), Stroke::new(1.0, p.border));
+            ui.painter().hline(area.x_range(), top + height + gap / 2.0, Stroke::new(1.0, p.border));
+        }
+    }
+
+    fn address_bar(&mut self, ui: &mut Ui, i: usize, rect: Rect) {
+        let p = style::of(ui);
+        let size = style::font_size(ui) + 2.0;
+        let id = ui.scope_id().with(("address", i));
+        let focused = ui.memory(|m| m.has_focus(id));
+        let border = if focused { p.accent } else { p.address_border };
+        ui.painter().rect(rect, CornerRadius::same(2), p.address_bg, Stroke::new(1.0, border), StrokeKind::Inside);
+        style::icon_at(ui, pos2(rect.left() + 19.0, rect.center().y), icon::FOLDER_OPEN, 15.0, p.accent_text);
+
+        let copy = Rect::from_min_size(pos2(rect.right() - 54.0, rect.top() + 8.0), vec2(50.0, rect.height() - 19.0));
+        let pane = &self.panes[i];
+        let copied = pane.copied_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
+        if copied {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
+        let glyph = if copied { icon::CHECK } else { icon::COPY };
+        let look = style::Look::filled(style::hex(0xC2410C), style::hex(0xE0561A));
+        let tip = loc::t("현재 경로 복사", "Copy current path");
+        if style::icon_button(ui, copy, "copy_path", glyph, 12.0, Color32::WHITE, look, true, tip).clicked() {
+            let path = self.panes[i].path().to_string();
+            self.panes[i].copied_at = Some(Instant::now());
+            self.actions.push(Action::CopyText(path));
+        }
+        let pane = &mut self.panes[i];
+        if pane.loading {
+            let spinner = Rect::from_center_size(pos2(copy.left() - 14.0, rect.center().y), vec2(14.0, 14.0));
+            ui.put(spinner, egui::Spinner::new().size(14.0));
+        }
+        let edit = Rect::from_min_max(pos2(rect.left() + 34.0, rect.top() + 3.0), pos2(copy.left() - 26.0, rect.bottom() - 3.0));
+        let response = ui.put(
+            edit,
+            egui::TextEdit::singleline(&mut pane.path_text)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .font(egui::FontId::proportional(size))
+                .align(egui::Align2::LEFT_CENTER)
+                .margin(egui::Margin::ZERO)
+                .desired_width(edit.width()),
+        );
+        if response.lost_focus() {
+            if ui.input(|x| x.key_pressed(Key::Enter)) {
+                self.actions.push(Action::Navigate(i, pane.path_text.trim().to_string()));
+            } else {
+                pane.path_text = pane.path().to_string();
             }
         }
     }
 
-    fn address_bar(&mut self, ui: &mut Ui, i: usize) {
-        let colors = style::palette(ui.visuals().dark_mode);
-        let frame = egui::Frame::NONE
-            .fill(colors.address_bg)
-            .stroke(Stroke::new(1.0, colors.address_border))
-            .corner_radius(2)
-            .inner_margin(egui::Margin::symmetric(8, 4));
-        frame.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let pane = &mut self.panes[i];
-                let copied = pane.copied_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
-                if copied {
-                    ui.ctx().request_repaint_after(Duration::from_millis(200));
-                }
-                let glyph = if copied { icon::CHECK } else { icon::COPY };
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if style::colored_button(ui, glyph, "", style::hex(0xC2410C))
-                        .on_hover_text(loc::t("경로 복사", "Copy path"))
-                        .clicked()
-                    {
-                        pane.copied_at = Some(Instant::now());
-                        self.actions.push(Action::CopyText(pane.path().to_string()));
-                    }
-                    if pane.loading {
-                        ui.add(egui::Spinner::new().size(14.0));
-                    }
-                    let edit = egui::TextEdit::singleline(&mut pane.path_text)
-                        .id_salt(("address", i))
-                        .frame(egui::Frame::NONE)
-                        .desired_width(f32::INFINITY);
-                    let response = ui.add(edit);
-                    if response.lost_focus() {
-                        if ui.input(|x| x.key_pressed(Key::Enter)) {
-                            self.actions.push(Action::Navigate(i, pane.path_text.trim().to_string()));
-                        } else {
-                            pane.path_text = pane.path().to_string();
-                        }
-                    }
-                });
-            });
-        });
-    }
-
-    fn pane_ui(&mut self, ui: &mut Ui, i: usize) {
-        self.address_bar(ui, i);
-        ui.add_space(4.0);
-        let mut area = ui.available_rect_before_wrap();
+    fn pane_ui(&mut self, ui: &mut Ui, i: usize, mut area: Rect) {
         let depth = self.panes[i].ancestors.len();
         if depth > 0 && self.settings.layout != ExplorerLayout::Quad {
-            let width: f32 = if depth == 1 { 170.0 } else { 140.0 };
-            let width = width.min((area.width() - 260.0).max(0.0) / depth as f32);
+            let (width, gap): (f32, f32) = if depth == 1 { (140.0, 6.0) } else { (169.0, 7.0) };
+            let width = width.min((area.width() - 300.0).max(0.0) / depth as f32);
             if width > 60.0 {
                 for level in 0..depth {
                     let rect = Rect::from_min_size(area.min, vec2(width, area.height()));
-                    in_rect(ui, rect, ("ancestor", i, level), |ui| self.ancestor_column(ui, i, level));
-                    area.min.x += width + 6.0;
+                    self.ancestor_column(ui, i, level, rect);
+                    area.min.x += width + gap;
                 }
             }
         }
-        in_rect(ui, area, ("list", i), |ui| self.file_panel(ui, i));
+        self.file_panel(ui, i, area);
     }
 
-    fn ancestor_column(&mut self, ui: &mut Ui, i: usize, level: usize) {
+    fn ancestor_column(&mut self, ui: &mut Ui, i: usize, level: usize, rect: Rect) {
         if level >= self.panes[i].ancestors.len() {
             return;
         }
         // 그리는 동안 self를 함께 쓰므로 목록을 잠시 꺼낸다.
         let ancestors = std::mem::take(&mut self.panes[i].ancestors);
         let column = &ancestors[level];
-        let fill = style::palette(ui.visuals().dark_mode).card;
-        egui::Frame::NONE.fill(fill).corner_radius(2).inner_margin(4).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            let hidden_above = level == 0 && paths::parent(&column.path).is_some();
-            let leaf = paths::leaf(column.path.trim_end_matches('\\'));
-            let title = if leaf.is_empty() { column.path.clone() } else { leaf.to_string() };
-            ui.horizontal(|ui| {
-                if hidden_above && style::icon_button(ui, icon::UP, loc::t("상위 폴더", "Up one level"), true).clicked() {
-                    self.actions.push(Action::Navigate(i, paths::parent(&column.path).unwrap_or_default()));
-                }
-                let title = if hidden_above { format!("…\\{title}") } else { title };
-                ui.add(egui::Label::new(RichText::new(title).strong()).truncate()).on_hover_text(&column.path);
-            });
-            ui.separator();
+        let p = style::of(ui);
+        let size = style::font_size(ui);
+        let hidden_above = level == 0 && paths::parent(&column.path).is_some();
+        let leaf = paths::leaf(column.path.trim_end_matches('\\'));
+        let title = if leaf.is_empty() { column.path.clone() } else { leaf.to_string() };
+        let title = if hidden_above { format!("…\\{title}") } else { title };
+        let room = if hidden_above { 26.0 } else { 0.0 };
+        let card = style::card(ui, rect, icon::FOLDER_OPEN, &title, room, p.card, p.card_header);
+        ui.interact(card.header, ui.scope_id().with(("ancestor_title", i, level)), Sense::hover()).on_hover_text(&column.path);
+        if hidden_above {
+            let button = Rect::from_min_size(pos2(card.header.right() - 20.0, card.header.center().y - 10.0), vec2(26.0, 20.0));
+            let tip = loc::t("가려진 위쪽 폴더로 올라가기", "Go up to the hidden parent folder");
+            if style::icon_button(ui, button, "ancestor_up", icon::UP, 12.0, p.text, style::Look::flat(&p), true, tip).clicked() {
+                self.actions.push(Action::Navigate(i, paths::parent(&column.path).unwrap_or_default()));
+            }
+        }
+        in_rect(ui, card.body.shrink2(vec2(5.0, 6.0)), ("ancestor", i, level), |ui| {
             if column.dirs.is_empty() {
                 ui.label(RichText::new(loc::t("하위 폴더 없음", "No subfolders")).weak());
                 return;
             }
             ScrollArea::vertical().id_salt(("ancestor_scroll", &column.path)).auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
                 for dir in &column.dirs {
                     let current = dir.name.eq_ignore_ascii_case(&column.child);
-                    let height = ui.spacing().interact_size.y;
-                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), size + 16.0), Sense::click());
                     if current || response.hovered() {
-                        let fill = if current { style::palette(ui.visuals().dark_mode).selection } else { ui.visuals().widgets.hovered.weak_bg_fill };
+                        let fill = if current { p.selection } else { p.hover };
                         ui.painter().rect_filled(rect, CornerRadius::same(2), fill);
                     }
+                    if current {
+                        let marker = Rect::from_center_size(pos2(rect.left() + 5.0, rect.center().y), vec2(3.0, 14.0));
+                        ui.painter().rect_filled(marker, CornerRadius::same(1), p.accent);
+                    }
                     let (glyph, color) = style::category_icon(explorer::FileCategory::Folder);
-                    ui.painter().text(rect.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, glyph, style::icon_font(14.0), color);
-                    clipped_text(ui, rect.with_min_x(rect.left() + 24.0), &dir.name, ui.visuals().text_color(), false);
+                    style::icon_at(ui, pos2(rect.left() + 22.0, rect.center().y), glyph, 13.0, color);
+                    style::text(ui, rect.with_min_x(rect.left() + 36.0), &dir.name, egui::FontId::proportional(size), p.text, Align::Min);
                     if response.clicked() {
                         self.actions.push(Action::Navigate(i, dir.full_path.clone()));
                     }
@@ -251,103 +253,119 @@ impl App {
         }
     }
 
-    fn file_panel(&mut self, ui: &mut Ui, i: usize) {
-        let fill = style::palette(ui.visuals().dark_mode).card;
-        egui::Frame::NONE.fill(fill).corner_radius(2).inner_margin(6).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            self.file_header(ui, i);
-            ui.separator();
-            let footer = ui.spacing().interact_size.y + 8.0;
-            let mut body = ui.available_rect_before_wrap();
-            body.max.y -= footer;
-            in_rect(ui, body, ("body", i), |ui| {
-                if self.panes[i].image_mode {
-                    self.image_view(ui, i);
-                } else {
-                    self.file_table(ui, i);
-                }
-            });
-            let foot = Rect::from_min_max(pos2(body.left(), body.bottom() + 4.0), pos2(body.right(), body.bottom() + footer));
-            in_rect(ui, foot, ("foot", i), |ui| self.file_footer(ui, i));
-        });
-    }
+    fn file_panel(&mut self, ui: &mut Ui, i: usize, rect: Rect) {
+        let p = style::of(ui);
+        let path = self.panes[i].path();
+        let leaf = paths::leaf(path.trim_end_matches('\\'));
+        let title = if leaf.is_empty() { path } else { leaf }.to_string();
+        // 머리글 오른쪽: 이미지 보기 | 간격 16 | 위로 4 새로 고침 4 검색.
+        let search_width = (rect.width() - 280.0).clamp(90.0, 170.0);
+        let room = 44.0 * 3.0 + 16.0 + 8.0 + search_width;
+        let card = style::card(ui, rect, icon::FOLDER, &title, room, p.card, p.card_header);
+        self.file_header(ui, i, card.header, search_width);
 
-    fn file_header(&mut self, ui: &mut Ui, i: usize) {
-        ui.horizontal(|ui| {
-            let path = self.panes[i].path();
-            let leaf = paths::leaf(path.trim_end_matches('\\'));
-            let title = if leaf.is_empty() { path } else { leaf }.to_string();
-            let (glyph, color) = style::category_icon(explorer::FileCategory::Folder);
-            ui.label(style::icon_text(glyph, 16.0).color(color));
-            let width = (ui.available_width() - 330.0).max(40.0);
-            ui.allocate_ui_with_layout(vec2(width, ui.spacing().interact_size.y), Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let pane = &mut self.panes[i];
-                if pane.filter_open {
-                    let edit = egui::TextEdit::singleline(&mut pane.filter)
-                        .id_salt(("filter", i))
-                        .hint_text(loc::t("이름 검색 (Esc 닫기)", "Filter by name (Esc)"))
-                        .desired_width(170.0);
-                    let response = ui.add(edit);
-                    if pane.focus_filter {
-                        response.request_focus();
-                        pane.focus_filter = false;
-                    }
-                    if response.changed() {
-                        pane.refresh_view();
-                    }
-                    if response.lost_focus() && ui.input(|x| x.key_pressed(Key::Escape)) {
-                        pane.filter_open = false;
-                        pane.filter.clear();
-                        pane.refresh_view();
-                    }
-                }
-                if ui.selectable_label(pane.image_mode, style::icon_text(icon::PICTURE, 14.0))
-                    .on_hover_text(loc::t("이미지 보기", "Image view"))
-                    .clicked()
-                {
-                    pane.image_mode = !pane.image_mode;
-                }
-                if style::icon_button(ui, "\u{E721}", loc::t("검색 (Ctrl+F)", "Filter (Ctrl+F)"), true).clicked() {
-                    pane.filter_open = true;
-                    pane.focus_filter = true;
-                }
-                if style::icon_button(ui, "\u{E8F4}", loc::t("새 폴더 (Ctrl+Shift+N)", "New folder (Ctrl+Shift+N)"), true).clicked() {
-                    self.actions.push(Action::NewFolder(i));
-                }
-                if style::icon_button(ui, icon::DELETE, loc::t("삭제 (Delete)", "Delete (Delete)"), !pane.selected.is_empty()).clicked() {
-                    self.actions.push(Action::Delete(i));
-                }
-            });
-        });
-    }
-
-    fn file_footer(&mut self, ui: &mut Ui, i: usize) {
-        ui.horizontal(|ui| {
-            // 짧게 끝나는 작업에는 진행 막대를 띄우지 않는다.
-            if let Some(t) = self.transfer.as_ref().filter(|t| t.pane == i) {
-                if t.started.elapsed() >= Duration::from_millis(300) {
-                    let (done, total) = (t.done.load(Ordering::Relaxed), t.total.load(Ordering::Relaxed));
-                    let ratio = if total > 0 { (done as f32 / total as f32).min(1.0) } else { 0.0 };
-                    let label = if t.moving { loc::t("이동 중...", "Moving...") } else { loc::t("복사 중...", "Copying...") };
-                    let text = format!(
-                        "{label} {} / {} ({:.0}%)",
-                        explorer::format_size(done),
-                        explorer::format_size(total),
-                        ratio * 100.0
-                    );
-                    if ui.button(loc::t("취소", "Cancel")).clicked() {
-                        self.actions.push(Action::CancelTransfer);
-                    }
-                    ui.add(egui::ProgressBar::new(ratio).text(text).desired_width(ui.available_width()));
-                    return;
-                }
-                ui.ctx().request_repaint_after(Duration::from_millis(100));
+        let footer = style::font_size(ui) + 17.0;
+        let extra = if self.transfer.as_ref().is_some_and(|t| t.pane == i && t.started.elapsed() >= Duration::from_millis(300)) { 34.0 } else { 0.0 };
+        let split = (card.body.bottom() - footer - extra).max(card.body.top());
+        let body = Rect::from_min_max(card.body.min, pos2(card.body.right(), split)).shrink2(vec2(4.0, 3.0));
+        in_rect(ui, body, ("body", i), |ui| {
+            if self.panes[i].image_mode {
+                self.image_view(ui, i);
+            } else {
+                self.file_table(ui, i);
             }
-            ui.add(egui::Label::new(RichText::new(self.panes[i].summary()).weak().small()).truncate());
         });
+        ui.painter().hline(card.body.x_range(), split + 0.5, Stroke::new(1.0, p.divider));
+        let foot = Rect::from_min_max(pos2(card.body.left() + 12.0, split + 1.0), pos2(card.body.right() - 12.0, card.body.bottom()));
+        self.file_footer(ui, i, foot);
+    }
+
+    fn file_header(&mut self, ui: &mut Ui, i: usize, header: Rect, search_width: f32) {
+        let p = style::of(ui);
+        let y = header.center().y - 13.0;
+        let search = Rect::from_min_size(pos2(header.right() + 6.0 - search_width, y), vec2(search_width, 26.0));
+        let refresh = Rect::from_min_size(pos2(search.left() - 48.0, y), vec2(44.0, 26.0));
+        let up = Rect::from_min_size(pos2(refresh.left() - 48.0, y), vec2(44.0, 26.0));
+        let image = Rect::from_min_size(pos2(up.left() - 60.0, y), vec2(44.0, 26.0));
+
+        let image_on = self.panes[i].image_mode;
+        let look = if image_on { style::Look::filled(p.accent_bar, p.accent_bar) } else { style::Look::control(&p) };
+        let color = if image_on && ui.visuals().dark_mode { Color32::BLACK } else if image_on { Color32::WHITE } else { p.text };
+        let tip = loc::t("이미지 보기 모드 - 이 폴더의 이미지를 썸네일 목록과 큰 그림으로 보기", "Image view - show this folder's images as thumbnails with a large preview");
+        if style::icon_button(ui, image, "image_mode", icon::PICTURE, 13.0, color, look, true, tip).clicked() {
+            self.panes[i].image_mode = !image_on;
+        }
+        let can_up = paths::parent(self.panes[i].path()).is_some();
+        let look = if can_up { style::Look::address(&p) } else { style::Look::control(&p) };
+        if style::icon_button(ui, up, "list_up", icon::UP, 13.0, p.text, look, can_up, loc::t("상위 폴더", "Parent folder")).clicked() {
+            self.actions.push(Action::Up(i));
+        }
+        let look = style::Look::filled(style::hex(0x2E7D32), style::hex(0x3E9B44));
+        let tip = loc::t("새로 고침 (F5) - 폴더 크기도 다시 계산", "Refresh (F5) - recalculates folder sizes too");
+        if style::icon_button(ui, refresh, "list_refresh", icon::REFRESH, 13.0, Color32::WHITE, look, true, tip).clicked() {
+            self.actions.push(Action::Refresh(i));
+        }
+
+        let id = ui.scope_id().with(("filter", i));
+        let focused = ui.memory(|m| m.has_focus(id));
+        ui.painter().rect(search, CornerRadius::same(2), p.control_hover, Stroke::new(1.0, p.control_border), StrokeKind::Inside);
+        let line = if focused { p.accent_bar } else { p.tertiary };
+        ui.painter().hline(search.x_range(), search.bottom() - 1.0, Stroke::new(if focused { 2.0 } else { 1.0 }, line));
+        style::icon_at(ui, pos2(search.left() + 14.0, search.center().y), icon::SEARCH, 12.0, p.secondary);
+        let edit = Rect::from_min_max(pos2(search.left() + 27.0, search.top() + 2.0), pos2(search.right() - 4.0, search.bottom() - 3.0));
+        let pane = &mut self.panes[i];
+        let response = ui.put(
+            edit,
+            egui::TextEdit::singleline(&mut pane.filter)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .hint_text(RichText::new(loc::t("이름 검색 (Ctrl+F)", "Search names (Ctrl+F)")).color(p.tertiary))
+                .align(egui::Align2::LEFT_CENTER)
+                .margin(egui::Margin::ZERO)
+                .desired_width(edit.width()),
+        );
+        if std::mem::take(&mut pane.focus_filter) {
+            response.request_focus();
+        }
+        if response.changed() {
+            pane.refresh_view();
+        }
+        if response.lost_focus() && ui.input(|x| x.key_pressed(Key::Escape)) {
+            pane.filter.clear();
+            pane.refresh_view();
+        }
+    }
+
+    fn file_footer(&mut self, ui: &mut Ui, i: usize, rect: Rect) {
+        let p = style::of(ui);
+        let size = style::font_size(ui);
+        let line = Rect::from_min_size(rect.min, vec2(rect.width(), (size + 16.0).min(rect.height())));
+        let summary = self.panes[i].summary();
+        style::text(ui, line, &summary, egui::FontId::proportional(size), p.secondary, Align::Min);
+        let response = ui.interact(line, ui.scope_id().with(("summary", i)), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &summary));
+        response.on_hover_text(summary);
+
+        // 짧게 끝나는 작업에는 진행 막대를 띄우지 않는다.
+        let Some(t) = self.transfer.as_ref().filter(|t| t.pane == i) else { return };
+        if t.started.elapsed() < Duration::from_millis(300) {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        let (done, total) = (t.done.load(Ordering::Relaxed), t.total.load(Ordering::Relaxed));
+        let ratio = if total > 0 { (done as f32 / total as f32).min(1.0) } else { 0.0 };
+        let label = if t.moving { loc::t("이동 중...", "Moving...") } else { loc::t("복사 중...", "Copying...") };
+        let text = format!("{label} {} / {} ({:.0}%)", explorer::format_size(done), explorer::format_size(total), ratio * 100.0);
+        let cancel = Rect::from_min_size(pos2(rect.right() - 60.0, line.bottom() + 2.0), vec2(60.0, 24.0));
+        let area = Rect::from_min_max(pos2(rect.left(), line.bottom()), pos2(cancel.left() - 10.0, line.bottom() + 20.0));
+        style::text(ui, area, &text, egui::FontId::proportional(size), p.text, Align::Min);
+        style::bar(ui, Rect::from_min_size(area.left_bottom() + vec2(0.0, 2.0), vec2(area.width(), 6.0)), ratio, p.accent_bar);
+        let label = loc::t("취소", "Cancel");
+        let response = style::button(ui, cancel, ("cancel_transfer", i), style::Look::control(&p), true, label);
+        style::text(ui, cancel, label, egui::FontId::proportional(size), p.text, Align::Center);
+        if response.clicked() {
+            self.actions.push(Action::CancelTransfer);
+        }
     }
 
     fn file_menu(&mut self, ui: &mut Ui, i: usize) {
@@ -416,12 +434,15 @@ impl App {
     }
 
     fn file_table(&mut self, ui: &mut Ui, i: usize) {
-        let scale = self.settings.ui_font_size as f32 / 12.0;
-        let fixed = [140.0 * scale, 130.0 * scale, 150.0 * scale];
-        let name_width = (ui.available_width() - fixed.iter().sum::<f32>() - 12.0).max(200.0 * scale);
+        let p = style::of(ui);
+        let size = style::font_size(ui);
+        let scale = size / 12.0;
+        let fixed = [128.0 * scale, 88.0 * scale, 150.0 * scale];
+        let name_width = (ui.available_width() - fixed.iter().sum::<f32>() - 4.0).max(110.0 * scale);
         let widths = [name_width, fixed[0], fixed[1], fixed[2]];
         let total: f32 = widths.iter().sum();
-        let row_height = ui.spacing().interact_size.y;
+        let row_height = ROW_HEIGHT + size - 12.0;
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         ScrollArea::horizontal().id_salt(("table_h", i)).auto_shrink(false).show(ui, |ui| {
             ui.set_min_width(total);
             // 머리글(누르면 정렬).
@@ -432,22 +453,26 @@ impl App {
                 (loc::t("하위 항목", "Contents"), None),
             ];
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
                 for (width, (label, key)) in widths.iter().zip(headers) {
                     let sense = if key.is_some() { Sense::click() } else { Sense::hover() };
                     let (rect, response) = ui.allocate_exact_size(vec2(*width, row_height), sense);
                     if response.hovered() && key.is_some() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(2), ui.visuals().widgets.hovered.weak_bg_fill);
+                        ui.painter().rect_filled(rect, CornerRadius::same(2), p.hover);
                     }
                     let pane = &mut self.panes[i];
                     let mark = match (pane.sort, key) {
                         (Some((k, asc)), Some(key)) if k == key => if asc { " ▲" } else { " ▼" },
+                        // 기본 순서(폴더 먼저, 이름 오름차순).
+                        (None, Some(SortKey::Name)) => " ▲",
                         _ => "",
                     };
-                    let color = ui.visuals().weak_text_color();
-                    clipped_text(ui, rect.shrink2(vec2(6.0, 0.0)), &format!("{label}{mark}"), color, key == Some(SortKey::Size));
+                    style::text(ui, rect.shrink2(vec2(8.0, 0.0)), &format!("{label}{mark}"), style::bold(size), p.text, Align::Min);
                     if let Some(key) = key.filter(|_| response.clicked()) {
-                        let ascending = !matches!(pane.sort, Some((k, true)) if k == key);
+                        let ascending = match pane.sort {
+                            Some((k, asc)) if k == key => !asc,
+                            None => key != SortKey::Name,
+                            _ => true,
+                        };
                         pane.sort = Some((key, ascending));
                         pane.refresh_view();
                     }
@@ -455,16 +480,14 @@ impl App {
             });
             let count = self.panes[i].view.len();
             let mut area = ScrollArea::vertical().id_salt(("table_v", i, self.panes[i].path().to_string())).auto_shrink(false);
-            let spacing = ui.spacing().item_spacing.y;
             if std::mem::take(&mut self.panes[i].scroll_to_cursor) {
-                let step = row_height + spacing;
                 let visible = ui.available_height();
-                let top = self.panes[i].cursor as f32 * step;
+                let top = self.panes[i].cursor as f32 * row_height;
                 let previous: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("scroll", i)))).unwrap_or(0.0);
                 let offset = if top < previous {
                     top
-                } else if top + step > previous + visible {
-                    top + step - visible
+                } else if top + row_height > previous + visible {
+                    top + row_height - visible
                 } else {
                     previous
                 };
@@ -505,21 +528,27 @@ impl App {
         let selected = pane.selected.contains(&item.name);
         let total: f32 = widths.iter().sum();
         let (rect, response) = ui.allocate_exact_size(vec2(total.max(ui.available_width()), height), Sense::click_and_drag());
+        let p = style::of(ui);
+        let size = style::font_size(ui);
         if selected || response.hovered() {
-            let fill = if selected { style::palette(ui.visuals().dark_mode).selection } else { ui.visuals().widgets.hovered.weak_bg_fill };
-            ui.painter().rect_filled(rect, CornerRadius::same(2), fill);
+            let fill = if selected { p.selection } else { p.hover };
+            ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), CornerRadius::same(2), fill);
+        }
+        if selected {
+            let marker = Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 14.0));
+            ui.painter().rect_filled(marker, CornerRadius::same(1), p.accent);
         }
         let opacity = if item.hidden { 0.55 } else { 1.0 };
-        let text_color = ui.visuals().text_color().gamma_multiply(opacity);
-        let weak = ui.visuals().weak_text_color().gamma_multiply(opacity);
+        let text_color = p.text.gamma_multiply(opacity);
         let (glyph, color) = style::category_icon(explorer::categorize(&item.name, item.is_dir));
-        ui.painter().text(rect.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, glyph, style::icon_font(height * 0.62), color.gamma_multiply(opacity));
+        style::icon_at(ui, pos2(rect.left() + 15.0, rect.center().y), glyph, size + 2.0, color.gamma_multiply(opacity));
+        let font = egui::FontId::proportional(size);
         let name_rect = Rect::from_min_size(rect.min, vec2(widths[0], height));
-        clipped_text(ui, name_rect.with_min_x(rect.left() + 28.0), &item.name, text_color, false);
+        style::text(ui, name_rect.with_min_x(rect.left() + 31.0), &item.name, font.clone(), text_color, Align::Min);
         let mut x = name_rect.right();
         for (k, text) in texts.iter().enumerate() {
             let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(widths[k + 1], height));
-            clipped_text(ui, cell.shrink2(vec2(6.0, 0.0)), text, weak, k == 1);
+            style::text(ui, cell.shrink2(vec2(8.0, 0.0)), text, font.clone(), text_color, Align::Min);
             x = cell.right();
         }
 
@@ -593,10 +622,12 @@ impl App {
         let index = self.panes[i].image_selected.min(images.len() - 1);
         self.panes[i].image_selected = index;
         let area = ui.available_rect_before_wrap();
-        let list_width = (area.width() * 0.26).clamp(96.0, 170.0);
+        let list_width = (area.width() * 0.3).min(170.0);
         let list = Rect::from_min_size(area.min, vec2(list_width, area.height()));
         in_rect(ui, list, ("thumbs", i), |ui| {
-            let height = 86.0;
+            let p = style::of(ui);
+            let size = style::font_size(ui);
+            let height = 92.0 + size;
             let mut scroll = ScrollArea::vertical().id_salt(("thumb_scroll", i)).auto_shrink(false);
             if std::mem::take(&mut self.panes[i].scroll_to_cursor) {
                 let step = height + ui.spacing().item_spacing.y;
@@ -605,14 +636,21 @@ impl App {
             scroll.show_rows(ui, height, images.len(), |ui, range| {
                 for k in range {
                     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-                    let fill = if k == index { style::palette(ui.visuals().dark_mode).selection } else { ui.visuals().faint_bg_color };
-                    ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
-                    if let Preview::Picture(p) = self.previews.picture(&images[k], THUMBNAIL, ui.ctx()) {
-                        let size = p.texture.resolution_vec2();
-                        let scale = ((rect.width() - 6.0) / size.x).min(80.0 / size.y).min(1.0);
-                        let target = Rect::from_center_size(rect.center(), size * scale);
-                        ui.painter().image(p.texture.id(), target, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    if k == index {
+                        ui.painter().rect(rect, CornerRadius::same(2), p.selection, Stroke::new(1.0, p.border), StrokeKind::Inside);
+                    } else if response.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(2), p.hover);
                     }
+                    let frame = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(rect.width() - 8.0, 80.0));
+                    ui.painter().rect_filled(frame, CornerRadius::same(4), p.control_hover);
+                    if let Preview::Picture(picture) = self.previews.picture(&images[k], THUMBNAIL, ui.ctx()) {
+                        let shown = picture.texture.resolution_vec2();
+                        let scale = (frame.width() / shown.x).min(frame.height() / shown.y).min(1.0);
+                        let target = Rect::from_center_size(frame.center(), shown * scale);
+                        ui.painter().image(picture.texture.id(), target, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    let label = Rect::from_min_max(pos2(frame.left(), frame.bottom() + 3.0), pos2(frame.right(), rect.bottom() - 2.0));
+                    style::text(ui, label, &images[k].name, egui::FontId::proportional(size), p.text, Align::Center);
                     if response.on_hover_text(&images[k].name).clicked() {
                         self.panes[i].image_selected = k;
                         self.panes[i].image_view = Default::default();
@@ -621,7 +659,7 @@ impl App {
                 }
             });
         });
-        let viewer = Rect::from_min_max(pos2(list.right() + 6.0, area.top()), area.max);
+        let viewer = Rect::from_min_max(pos2(list.right() + 8.0, area.top()), area.max);
         in_rect(ui, viewer, ("viewer", i), |ui| self.zoom_viewer(ui, i, &images, index));
     }
 
@@ -629,7 +667,8 @@ impl App {
         let item = &images[index];
         let area = ui.available_rect_before_wrap();
         let line = ui.text_style_height(&egui::TextStyle::Body);
-        let bottom = line * 2.0 + ui.spacing().interact_size.y + 12.0;
+        // 슬라이더, 배율 버튼, 이름, 정보의 네 줄.
+        let bottom = line * 2.0 + 58.0;
         let canvas = Rect::from_min_max(area.min, pos2(area.right(), (area.bottom() - bottom).max(area.top() + 20.0)));
         let preview = self.previews.picture(item, VIEWER, ui.ctx());
         let Preview::Picture(mut picture) = preview else {
@@ -707,26 +746,34 @@ impl App {
 
         let controls = Rect::from_min_max(pos2(area.left(), canvas.bottom() + 4.0), area.max);
         in_rect(ui, controls, ("zoom_controls", i), |ui| {
+            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+            ui.spacing_mut().interact_size.y = 20.0;
+            ui.spacing_mut().button_padding = vec2(8.0, 1.0);
             ui.horizontal(|ui| {
+                let mut value = zoom;
+                let width = (ui.available_width() - 60.0).max(40.0);
+                if style::slider(ui, &mut value, min_zoom..=max_zoom, width, true).changed() {
+                    view.zoom = Some(value);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(format!("{:.0}%", zoom * 100.0)).font(style::bold(line - 4.0)));
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - 250.0) / 2.0).max(0.0));
                 if ui.button(loc::t("맞춤", "Fit")).clicked() {
                     view = Default::default();
                 }
                 for percent in [50, 100, 200, 400] {
-                    if ui.button(format!("{percent}")).clicked() {
+                    if ui.button(format!("{percent}%")).clicked() {
                         view.zoom = Some(percent as f32 / 100.0);
                     }
                 }
-                let mut value = zoom;
-                let slider = egui::Slider::new(&mut value, min_zoom..=max_zoom).logarithmic(true).show_value(false);
-                if ui.add(slider).changed() {
-                    view.zoom = Some(value);
-                }
-                ui.label(format!("{:.0}%", zoom * 100.0));
             });
             ui.vertical_centered(|ui| {
-                ui.add(egui::Label::new(&item.name).truncate());
+                ui.add(egui::Label::new(RichText::new(&item.name).font(style::bold(style::font_size(ui)))).truncate());
                 let info = format!("{} / {} · {}", index + 1, images.len(), picture.info());
-                ui.label(RichText::new(info).weak().small());
+                ui.label(RichText::new(info).weak());
             });
         });
         self.panes[i].image_view = view;
@@ -754,10 +801,7 @@ impl App {
                     let pane = &mut self.panes[i];
                     let cursor = pane.cursor as isize;
                     match key {
-                        Key::F if m.ctrl => {
-                            pane.filter_open = true;
-                            pane.focus_filter = true;
-                        }
+                        Key::F if m.ctrl => pane.focus_filter = true,
                         Key::C if m.ctrl && m.shift => self.actions.push(Action::CopyPath(i)),
                         Key::V if m.ctrl && m.shift => self.actions.push(Action::SendToTerminal(i)),
                         Key::N if m.ctrl && m.shift => self.actions.push(Action::NewFolder(i)),

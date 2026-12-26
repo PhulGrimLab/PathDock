@@ -15,7 +15,7 @@ use app::{Action, App};
 use dialogs::Dialog;
 use eframe::egui;
 use pathdock::settings::{SettingsService, data_dir, single_instance_name};
-use pathdock::{loc, logger, win};
+use pathdock::{APP_NAME, loc, logger, win};
 
 impl eframe::App for App {
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -35,7 +35,6 @@ impl eframe::App for App {
                         format!("명령이 실행 중인 터미널 탭이 {running}개 있습니다. 종료하면 그 작업이 모두 끝납니다. 종료할까요?"),
                         format!("{running} terminal tab(s) are running commands. Exiting ends all of them. Exit?"),
                     ),
-                    loc::t("종료", "Exit"),
                     Action::Quit,
                 ));
             }
@@ -95,12 +94,14 @@ fn main() -> eframe::Result {
     let service = SettingsService::new(&dir);
     let settings = service.load();
     loc::apply_code(&settings.language);
-    logger::info(format!("시작: PathDock {} elevated={}", env!("CARGO_PKG_VERSION"), win::is_elevated()));
+    logger::info(format!("시작: {APP_NAME} {} elevated={}", env!("CARGO_PKG_VERSION"), win::is_elevated()));
 
     let extra = (settings.ui_font_size as f32 - 12.0) * 25.0;
-    let min = egui::vec2(1100.0 + extra, 600.0 + extra);
+    let min = egui::vec2(1000.0 + extra, 600.0 + extra);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("PathDock")
+        .with_title(APP_NAME)
+        // WPF판처럼 제목 표시줄을 직접 그린다.
+        .with_decorations(false)
         .with_inner_size([settings.window_width as f32, settings.window_height as f32])
         .with_min_inner_size(min)
         .with_maximized(settings.window_maximized)
@@ -115,7 +116,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions { viewport, persist_window: false, ..Default::default() };
     eframe::run_native(
-        "PathDock",
+        APP_NAME,
         options,
         Box::new(move |cc| {
             let (ctx, hwnd) = (cc.egui_ctx.clone(), app::window_handle(cc));

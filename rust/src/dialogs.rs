@@ -1,13 +1,13 @@
 //! 확인/입력 창, 설정, PC 정리, 정보 창.
 use crate::app::{Action, App, Msg};
 use crate::style::{self, icon};
-use eframe::egui::{self, Id, Key, Modal, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Id, Key, Layout, Modal, RichText, ScrollArea, Ui};
 use pathdock::settings::{
     DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, MAX_TERMINAL_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_TERMINAL_FONT_SIZE,
     MIN_UI_FONT_SIZE, TerminalShell, data_dir,
 };
 use pathdock::terminal::text::{THEMES, parse_color, resolve_theme, theme_index};
-use pathdock::{cleanup, explorer, fileops, loc, paths, win};
+use pathdock::{APP_NAME, cleanup, explorer, fileops, loc, paths, win};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,13 +18,14 @@ pub enum InputKind {
 }
 
 pub enum Dialog {
-    Confirm { title: String, message: String, ok: String, action: Action },
+    Confirm { title: String, message: String, action: Action },
     Input { title: String, label: String, value: String, error: String, kind: InputKind, first: bool },
 }
 
 impl Dialog {
-    pub fn confirm(title: impl Into<String>, message: impl Into<String>, ok: impl Into<String>, action: Action) -> Self {
-        Dialog::Confirm { title: title.into(), message: message.into(), ok: ok.into(), action }
+    /// 버튼은 WPF판처럼 항상 예/아니요다.
+    pub fn confirm(title: impl Into<String>, message: impl Into<String>, action: Action) -> Self {
+        Dialog::Confirm { title: title.into(), message: message.into(), action }
     }
 
     pub fn input(title: impl Into<String>, label: impl Into<String>, value: String, kind: InputKind) -> Self {
@@ -59,18 +60,44 @@ pub struct AboutState {
     windows: String,
 }
 
+/// 실행 파일이 만들어진 시각(지역 시간).
+pub fn build_time() -> String {
+    std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| explorer::format_time(std::os::windows::fs::MetadataExt::last_write_time(&m)))
+        .unwrap_or_default()
+}
+
 impl AboutState {
     pub fn new() -> Self {
-        let build = std::env::current_exe()
-            .and_then(std::fs::metadata)
-            .map(|m| explorer::format_time(std::os::windows::fs::MetadataExt::last_write_time(&m)))
-            .unwrap_or_default();
-        Self { build, windows: win::windows_version() }
+        Self { build: build_time(), windows: win::windows_version() }
     }
 }
 
-const RECYCLE: usize = 0;
-const MEMORY: usize = 1;
+/// 창의 제목 줄(제목 + 닫기). 닫기를 눌렀으면 true.
+fn title_row(ui: &mut Ui, title: &str) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.label(title);
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            close = ui.add(egui::Button::new(style::icon_text(icon::WINDOW_CLOSE, 10.0)).frame(false)).clicked();
+        });
+    });
+    ui.add_space(10.0);
+    close
+}
+
+fn window_frame(ctx: &egui::Context) -> egui::Frame {
+    let style = ctx.global_style();
+    let p = style::palette(style.visuals.dark_mode);
+    egui::Frame::NONE.fill(p.base).stroke(egui::Stroke::new(1.0, p.border)).inner_margin(egui::Margin::symmetric(24, 16))
+}
+
+/// 목록에서 휴지통과 메모리의 위치(폴더 항목 뒤).
+fn special_items() -> (usize, usize) {
+    let folders = cleanup::folder_specs().len();
+    (folders, folders + 1)
+}
 
 impl App {
     pub fn dialogs(&mut self, ctx: &egui::Context) {
@@ -85,32 +112,36 @@ impl App {
         let mut close = false;
         let mut run = None;
         let mut submit = false;
-        let modal = Modal::new(Id::unique("message_dialog")).show(ctx, |ui| {
-            ui.set_width(420.0);
+        let modal = Modal::new(Id::unique("message_dialog")).frame(window_frame(ctx)).show(ctx, |ui| {
             match dialog {
-                Dialog::Confirm { title, message, ok, action } => {
-                    ui.heading(title.as_str());
-                    ui.add_space(8.0);
-                    ScrollArea::vertical().max_height(260.0).show(ui, |ui| ui.add(egui::Label::new(message.as_str()).wrap()));
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(ok.as_str()).clicked() {
-                            run = Some(action.clone());
+                Dialog::Confirm { title, message, action, .. } => {
+                    ui.set_width(392.0);
+                    close |= title_row(ui, title);
+                    ui.horizontal_top(|ui| {
+                        ui.label(style::icon_text(icon::WARNING, 20.0).color(style::hex(0xF7B500)));
+                        ui.add_space(8.0);
+                        ScrollArea::vertical().max_height(260.0).show(ui, |ui| ui.add(egui::Label::new(message.as_str()).wrap()));
+                    });
+                    ui.add_space(18.0);
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        // 기본 버튼은 아니요(Enter/Esc).
+                        let no = style::dialog_button(ui, loc::t("아니요", "No"), true, true);
+                        if no.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                             close = true;
                         }
-                        // 기본 버튼은 취소(Enter/Esc).
-                        let cancel = ui.button(loc::t("취소", "Cancel"));
-                        if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                        if style::dialog_button(ui, loc::t("예", "Yes"), false, true).clicked() {
+                            run = Some(action.clone());
                             close = true;
                         }
                     });
                 }
                 Dialog::Input { title, label, value, error, first, .. } => {
-                    ui.heading(title.as_str());
-                    ui.add_space(8.0);
+                    ui.set_width(372.0);
+                    close |= title_row(ui, title);
                     ui.label(label.as_str());
+                    ui.add_space(4.0);
                     let id = Id::unique("dialog_input");
-                    let mut output = egui::TextEdit::singleline(value).id(id).desired_width(f32::INFINITY).show(ui);
+                    let mut output = egui::TextEdit::singleline(value).id(id).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6)).show(ui);
                     if std::mem::take(first) {
                         // 확장자를 뺀 부분만 선택해 바로 새 이름을 칠 수 있게 한다.
                         output.response.request_focus();
@@ -123,15 +154,15 @@ impl App {
                         output.state.store(ui.ctx(), id);
                     }
                     if !error.is_empty() {
-                        ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+                        ui.colored_label(style::hex(0xE5484D), error.as_str());
                     }
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(loc::t("확인", "OK")).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
-                            submit = true;
-                        }
-                        if ui.button(loc::t("취소", "Cancel")).clicked() {
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if style::dialog_button(ui, loc::t("취소", "Cancel"), false, true).clicked() {
                             close = true;
+                        }
+                        if style::dialog_button(ui, loc::t("확인", "OK"), true, true).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                            submit = true;
                         }
                     });
                 }
@@ -191,13 +222,13 @@ impl App {
             return;
         }
         let mut close = false;
-        let modal = Modal::new(Id::unique("settings")).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.heading(loc::t("설정", "Settings"));
-            ui.add_space(8.0);
-            ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 140.0).show(ui, |ui| self.settings_body(ui));
-            ui.add_space(8.0);
-            close = ui.button(loc::t("닫기", "Close")).clicked();
+        let modal = Modal::new(Id::unique("settings")).frame(window_frame(ctx)).show(ctx, |ui| {
+            ui.set_width(412.0);
+            close |= title_row(ui, loc::t("설정", "Settings"));
+            ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 150.0).show(ui, |ui| self.settings_body(ui));
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                close |= style::dialog_button(ui, loc::t("닫기", "Close"), true, true).clicked();
+            });
         });
         if (close || modal.should_close()) && self.dialog.is_none() {
             self.settings_open = false;
@@ -208,9 +239,10 @@ impl App {
     fn settings_body(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let mut restyle = false;
-        ui.label(RichText::new(loc::t("언어 / Language", "Language / 언어")).strong());
+        ui.spacing_mut().combo_width = ui.available_width();
+        style::section(ui, icon::LANGUAGE, loc::t("언어", "Language"), |ui| {
         let korean = loc::is_korean();
-        egui::ComboBox::from_id_salt("language").selected_text(if korean { "한국어" } else { "English" }).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("language").icon(style::chevron).width(ui.available_width()).selected_text(if korean { "한국어" } else { "English" }).show_ui(ui, |ui| {
             for (code, label) in [("ko", "한국어"), ("en", "English")] {
                 if ui.selectable_label(korean == (code == "ko"), label).clicked() {
                     self.settings.language = code.into();
@@ -218,39 +250,49 @@ impl App {
                 }
             }
         });
-        ui.add_space(10.0);
-        ui.label(RichText::new(loc::t("글꼴 크기", "Font size")).strong());
+        ui.label(RichText::new(loc::t("바꾸면 화면이 바로 바뀝니다.", "The display changes immediately.")).weak());
+        });
+        style::section(ui, icon::FONT_SIZE, loc::t("글자 크기", "Font size"), |ui| {
+        ui.spacing_mut().slider_width = 220.0;
         ui.horizontal(|ui| {
-            ui.label(loc::t("화면", "UI"));
-            let mut size = self.settings.ui_font_size;
-            let slider = egui::Slider::new(&mut size, MIN_UI_FONT_SIZE..=MAX_UI_FONT_SIZE).step_by(1.0);
-            let response = ui.add(slider);
+            ui.add_sized([60.0, 22.0], egui::Label::new(loc::t("화면", "Interface")));
+            let mut size = self.settings.ui_font_size as f32;
+            let response = style::slider(ui, &mut size, MIN_UI_FONT_SIZE as f32..=MAX_UI_FONT_SIZE as f32, ui.available_width() - 40.0, false);
             // 끄는 중에 화면 전체가 바뀌면 손잡이가 따라 움직이므로 놓을 때 적용한다.
             if response.changed() {
-                self.settings.ui_font_size = size;
+                self.settings.ui_font_size = size.round() as _;
             }
-            restyle |= response.drag_stopped() || (response.changed() && !response.dragged());
+            restyle |= response.drag_stopped() || response.clicked();
+            ui.label(format!("{}", self.settings.ui_font_size));
         });
         ui.horizontal(|ui| {
-            ui.label(loc::t("터미널", "Terminal"));
-            ui.add(egui::Slider::new(&mut self.settings.terminal_font_size, MIN_TERMINAL_FONT_SIZE..=MAX_TERMINAL_FONT_SIZE).step_by(1.0));
+            ui.add_sized([60.0, 22.0], egui::Label::new(loc::t("터미널", "Terminal")));
+            let mut size = self.settings.terminal_font_size as f32;
+            let range = MIN_TERMINAL_FONT_SIZE as f32..=MAX_TERMINAL_FONT_SIZE as f32;
+            if style::slider(ui, &mut size, range, ui.available_width() - 40.0, false).changed() {
+                self.settings.terminal_font_size = size.round() as _;
+            }
+            ui.label(format!("{}", self.settings.terminal_font_size));
         });
-        if ui.button(loc::t("기본 크기로", "Reset sizes")).clicked() {
-            self.settings.ui_font_size = DEFAULT_UI_FONT_SIZE;
-            self.settings.terminal_font_size = DEFAULT_TERMINAL_FONT_SIZE;
-            restyle = true;
-        }
-        ui.add_space(10.0);
-        ui.checkbox(&mut self.settings.start_at_last_path, loc::t("시작할 때 마지막 폴더 열기", "Open the last folder on startup"));
-        ui.add_space(10.0);
-        ui.label(RichText::new(loc::t("터미널 색", "Terminal colors")).strong());
+        ui.with_layout(Layout::right_to_left(egui::Align::Min), |ui| {
+            if ui.button(loc::t("기본 크기로", "Default sizes")).clicked() {
+                self.settings.ui_font_size = DEFAULT_UI_FONT_SIZE;
+                self.settings.terminal_font_size = DEFAULT_TERMINAL_FONT_SIZE;
+                restyle = true;
+            }
+        });
+        });
+        style::section(ui, icon::FOLDER, loc::t("시작", "Startup"), |ui| {
+        style::checkbox(ui, &mut self.settings.start_at_last_path, loc::t("마지막으로 열었던 폴더에서 시작 (끄면 사용자 폴더에서 시작)", "Start in the last opened folder (off: your user folder)"), true);
+        });
+        style::section(ui, icon::PALETTE, loc::t("터미널 색상", "Terminal colors"), |ui| {
         let current = theme_index(&self.settings.terminal_theme);
         let theme_name = |i: usize| match THEMES[i].key {
             "Campbell" => loc::t("기본 (어두움)", "Default (dark)"),
             "Light" => loc::t("밝음", "Light"),
             _ => THEMES[i].name,
         };
-        egui::ComboBox::from_id_salt("terminal_theme").selected_text(theme_name(current)).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("terminal_theme").icon(style::chevron).width(ui.available_width()).selected_text(theme_name(current)).show_ui(ui, |ui| {
             for (i, theme) in THEMES.iter().enumerate() {
                 if ui.selectable_label(i == current, theme_name(i)).clicked() {
                     self.settings.terminal_theme = theme.key.into();
@@ -264,10 +306,13 @@ impl App {
             (loc::t("배경색", "Background"), &mut self.settings.terminal_background, resolved.background),
         ] {
             ui.horizontal(|ui| {
-                ui.label(label);
-                ui.add(egui::TextEdit::singleline(value).hint_text("#RRGGBB").desired_width(90.0));
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 16.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, egui::CornerRadius::same(2), style::argb(color));
+                ui.add_sized([60.0, 28.0], egui::Label::new(label));
+                let hint = loc::t("#RRGGBB (비우면 테마 기본값)", "#RRGGBB (empty: theme color)");
+                let width = ui.available_width() - 38.0;
+                ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(width).margin(egui::Margin::symmetric(10, 6)));
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+                let stroke = egui::Stroke::new(1.0, style::of(ui).tertiary);
+                ui.painter().rect(rect, egui::CornerRadius::same(4), style::argb(color), stroke, egui::StrokeKind::Inside);
                 invalid |= !value.trim().is_empty() && parse_color(value).is_none();
             });
         }
@@ -280,19 +325,21 @@ impl App {
                 ),
             );
         }
-        if ui.button(loc::t("기본 색으로", "Reset colors")).clicked() {
-            self.settings.terminal_theme = pathdock::settings::DEFAULT_TERMINAL_THEME.into();
-            self.settings.terminal_foreground.clear();
-            self.settings.terminal_background.clear();
-        }
-        ui.add_space(10.0);
-        ui.label(RichText::new(loc::t("터미널 셸", "Terminal shell")).strong());
+        ui.with_layout(Layout::right_to_left(egui::Align::Min), |ui| {
+            if ui.button(loc::t("기본 색으로", "Default colors")).clicked() {
+                self.settings.terminal_theme = pathdock::settings::DEFAULT_TERMINAL_THEME.into();
+                self.settings.terminal_foreground.clear();
+                self.settings.terminal_background.clear();
+            }
+        });
+        });
+        style::section(ui, icon::CONSOLE, loc::t("터미널 셸", "Terminal shell"), |ui| {
         let shell = self.settings.terminal_shell;
         let shell_name = |s| match s {
             TerminalShell::PowerShell => "PowerShell",
             TerminalShell::CommandPrompt => loc::t("명령 프롬프트 (cmd)", "Command Prompt (cmd)"),
         };
-        egui::ComboBox::from_id_salt("shell").selected_text(shell_name(shell)).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("shell").icon(style::chevron).width(ui.available_width()).selected_text(shell_name(shell)).show_ui(ui, |ui| {
             for option in [TerminalShell::PowerShell, TerminalShell::CommandPrompt] {
                 if ui.selectable_label(shell == option, shell_name(option)).clicked() && shell != option {
                     let busy = self.terminal.tabs.get(self.terminal.selected).is_some_and(|t| t.is_running());
@@ -303,7 +350,6 @@ impl App {
                                 "선택한 탭에서 명령이 실행 중입니다. 셸을 바꾸면 그 작업이 끝납니다. 계속할까요?",
                                 "A command is running in the selected tab. Changing the shell ends it. Continue?",
                             ),
-                            loc::t("변경", "Change"),
                             Action::ChangeShell(option),
                         ));
                     } else {
@@ -312,48 +358,46 @@ impl App {
                 }
             }
         });
-        ui.add_space(10.0);
-        if ui.button(loc::t("즐겨찾기 초기화", "Reset favorites")).clicked() {
+        ui.label(RichText::new(loc::t("바꾸면 터미널이 새 셸로 바로 다시 시작됩니다(같은 폴더에서).", "Changing this restarts the terminal with the new shell (same folder).")).weak());
+        });
+        style::section(ui, icon::DELETE, loc::t("초기화", "Reset"), |ui| {
+        ui.horizontal(|ui| {
+        ui.label(loc::t("등록한 즐겨찾기 10칸을 모두 비웁니다.", "Clears all 10 favorite slots."));
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+        let reset = egui::Button::new(RichText::new(loc::t("즐겨찾기 초기화", "Reset favorites")).color(egui::Color32::WHITE)).fill(style::hex(0xF44336));
+        if ui.add(reset).clicked() {
             self.dialog = Some(Dialog::confirm(
                 loc::t("즐겨찾기 초기화", "Reset favorites"),
                 loc::t("모든 즐겨찾기를 비울까요?", "Clear all favorites?"),
-                loc::t("초기화", "Reset"),
                 Action::ResetFavorites,
             ));
         }
+        });
+        });
+        });
         if restyle {
             style::apply(&ctx, self.settings.theme != "Light", self.settings.ui_font_size as f32);
         }
     }
 
     pub fn open_cleanup(&mut self) {
-        let mut items = vec![
-            CleanupItem {
-                name: loc::t("휴지통", "Recycle Bin").into(),
-                description: loc::t("휴지통에 있는 모든 항목을 영구 삭제", "Permanently deletes everything in the Recycle Bin").into(),
-                checked: true,
-                bytes: None,
-                size_text: String::new(),
-            },
-            CleanupItem {
-                name: loc::t("메모리 정리", "Trim memory").into(),
-                description: loc::t(
-                    "다른 프로그램이 잡고 있는 작업 메모리를 비움(필요하면 다시 불러옴)",
-                    "Empties the working memory of other programs (they reload it when needed)",
-                )
-                .into(),
-                checked: false,
-                bytes: None,
-                size_text: String::new(),
-            },
-        ];
-        items.extend(cleanup::folder_specs().iter().map(|s| CleanupItem {
-            name: loc::t(s.korean, s.english).into(),
-            description: loc::t(s.description_ko, s.description_en).into(),
+        let item = |name: &str, description: &str| CleanupItem {
+            name: name.into(),
+            description: description.into(),
             checked: true,
             bytes: None,
             size_text: String::new(),
-        }));
+        };
+        let mut items: Vec<CleanupItem> =
+            cleanup::folder_specs().iter().map(|s| item(loc::t(s.korean, s.english), loc::t(s.description_ko, s.description_en))).collect();
+        items.push(item(loc::t("휴지통", "Recycle Bin"), loc::t("모든 드라이브의 휴지통을 비움", "Empties the Recycle Bin of every drive")));
+        items.push(item(
+            loc::t("메모리 정리", "Free memory"),
+            loc::t(
+                "다른 프로그램이 잡고 있는 여분의 메모리를 Windows에 돌려줌(효과는 일시적이며 열어 둔 프로그램은 그대로)",
+                "Returns spare memory held by other programs to Windows (temporary; open programs stay as they are)",
+            ),
+        ));
         self.cleanup = Some(CleanupState { items, status: String::new(), busy: false, generation: 0, cancel: Arc::default() });
         self.scan_cleanup();
     }
@@ -364,11 +408,13 @@ impl App {
         state.cancel.store(true, Ordering::Relaxed);
         state.cancel = Arc::default();
         state.busy = false;
+        let (_, memory) = special_items();
         for (i, item) in state.items.iter_mut().enumerate() {
             item.bytes = None;
-            item.size_text = if i == MEMORY {
-                win::memory_status().map_or_else(String::new, |(used, total, _)| {
-                    format!("{} / {}", explorer::format_size(used), explorer::format_size(total))
+            item.size_text = if i == memory {
+                win::memory_status().map_or_else(String::new, |(used, _, _)| {
+                    let used = explorer::format_size(used);
+                    loc::ts(format!("사용 중 {used}"), format!("{used} in use"))
                 })
             } else {
                 loc::t("검사 중…", "Scanning…").into()
@@ -380,13 +426,13 @@ impl App {
                 let _ = tx.send(Msg::Cleanup(CleanupMessage::Scanned { generation, index, bytes }));
                 ctx.request_repaint();
             };
-            send(RECYCLE, win::recycle_bin_query().map_or(0, |r| r.1));
+            send(special_items().0, win::recycle_bin_query().map_or(0, |r| r.1));
             for (i, spec) in cleanup::folder_specs().iter().enumerate() {
                 let totals = cleanup::run(spec, false, &cancel);
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
-                send(i + 2, totals.bytes);
+                send(i, totals.bytes);
             }
         });
     }
@@ -402,8 +448,9 @@ impl App {
                 ctx.request_repaint();
             };
             let (mut freed, mut skipped) = (0u64, 0u64);
+            let (recycle, memory) = special_items();
             for (i, spec) in cleanup::folder_specs().iter().enumerate() {
-                if selected.get(i + 2) == Some(&true) && !cancel.load(Ordering::Relaxed) {
+                if selected.get(i) == Some(&true) && !cancel.load(Ordering::Relaxed) {
                     let name = loc::t(spec.korean, spec.english);
                     send(CleanupMessage::Status { generation, text: loc::ts(format!("{name} 정리 중…"), format!("Cleaning {name}…")) });
                     let t = cleanup::run(spec, true, &cancel);
@@ -411,7 +458,7 @@ impl App {
                     skipped += t.skipped;
                 }
             }
-            if selected[RECYCLE] && !cancel.load(Ordering::Relaxed) {
+            if selected[recycle] && !cancel.load(Ordering::Relaxed) {
                 let before = win::recycle_bin_query().map_or(0, |r| r.1);
                 if win::recycle_bin_empty().is_ok() {
                     freed += before;
@@ -424,7 +471,7 @@ impl App {
                 text += &loc::ts(format!(" 사용 중이어서 건너뛴 파일 {n}개."), format!(" Skipped {n} file(s) in use."));
             }
             // 메모리 정리는 마지막에(지운 뒤의 상태를 정리).
-            if selected[MEMORY] && !cancel.load(Ordering::Relaxed) {
+            if selected[memory] && !cancel.load(Ordering::Relaxed) {
                 let before = win::memory_status().map_or(0, |m| m.0);
                 let n = cleanup::trim_memory(&cancel);
                 let freed = explorer::format_size(before.saturating_sub(win::memory_status().map_or(0, |m| m.0)));
@@ -457,42 +504,51 @@ impl App {
     fn cleanup_window(&mut self, ctx: &egui::Context) {
         let Some(state) = &mut self.cleanup else { return };
         let (mut close, mut rescan, mut start) = (false, false, false);
-        let modal = Modal::new(Id::unique("cleanup")).show(ctx, |ui| {
-            ui.set_width(560.0);
-            ui.heading(loc::t("PC 정리", "Clean up PC"));
-            ui.label(loc::t(
+        let modal = Modal::new(Id::unique("cleanup")).frame(window_frame(ctx)).show(ctx, |ui| {
+            ui.set_width(552.0);
+            close |= title_row(ui, loc::t("PC 정리", "Clean up PC"));
+            ui.add(egui::Label::new(loc::t(
                 "Windows에 쌓인 임시 파일과 캐시를 지워 저장 공간을 확보하고, 메모리를 정리합니다. 문서나 설정은 지우지 않습니다.",
                 "Frees disk space by deleting temp files and caches that pile up in Windows, and trims memory. Your documents and settings are not touched.",
-            ));
-            ui.add_space(8.0);
-            ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 240.0).max(120.0)).show(ui, |ui| {
-                for item in &mut state.items {
-                    ui.horizontal(|ui| {
-                        ui.add_enabled(!state.busy, egui::Checkbox::new(&mut item.checked, ""));
-                        ui.vertical(|ui| {
-                            ui.set_width(ui.available_width() - 130.0);
-                            ui.label(RichText::new(&item.name).strong());
-                            ui.add(egui::Label::new(RichText::new(&item.description).weak().small()).wrap());
-                        });
-                        ui.label(&item.size_text);
-                    });
-                    ui.add_space(4.0);
-                }
-            });
-            let total: u64 = state.items.iter().filter(|i| i.checked).filter_map(|i| i.bytes).sum();
-            let size = explorer::format_size(total);
-            ui.label(RichText::new(loc::ts(
-                format!("선택한 항목에서 약 {size}를 확보할 수 있습니다."),
-                format!("About {size} can be freed from the selected items."),
             ))
-            .strong());
+            .wrap());
+            ui.add_space(8.0);
+            let (_, memory) = special_items();
+            style::section(ui, icon::BROOM, loc::t("정리할 항목", "Items to clean"), |ui| {
+                ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 300.0).max(120.0)).show(ui, |ui| {
+                    for item in &mut state.items {
+                        ui.horizontal(|ui| {
+                            style::checkbox(ui, &mut item.checked, "", !state.busy);
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width() - 110.0);
+                                ui.label(RichText::new(&item.name).font(style::bold(style::font_size(ui))));
+                                ui.add(egui::Label::new(&item.description).wrap());
+                            });
+                            ui.with_layout(Layout::right_to_left(egui::Align::Min), |ui| {
+                                let color = style::of(ui).accent_text;
+                                ui.label(RichText::new(&item.size_text).color(color));
+                            });
+                        });
+                        ui.add_space(8.0);
+                    }
+                });
+            });
+            let total: u64 = state.items.iter().enumerate().filter(|(i, x)| x.checked && *i != memory).filter_map(|(_, x)| x.bytes).sum();
+            let size = explorer::format_size(total);
+            ui.label(
+                RichText::new(loc::ts(
+                    format!("선택한 항목에서 약 {size}를 확보할 수 있습니다."),
+                    format!("About {size} can be freed from the selected items."),
+                ))
+                .font(style::bold(style::font_size(ui))),
+            );
             ui.label(RichText::new(&state.status).weak());
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 let any = state.items.iter().any(|i| i.checked);
-                rescan = ui.add_enabled(!state.busy, egui::Button::new(loc::t("다시 검사", "Rescan"))).clicked();
-                start = ui.add_enabled(!state.busy && any, egui::Button::new(loc::t("정리 시작", "Clean up"))).clicked();
-                close = ui.button(loc::t("닫기", "Close")).clicked();
+                close |= style::dialog_button(ui, loc::t("닫기", "Close"), false, true).clicked();
+                start = style::dialog_button(ui, loc::t("정리 시작", "Clean up"), true, !state.busy && any).clicked();
+                rescan = style::dialog_button(ui, loc::t("다시 검사", "Rescan"), false, !state.busy).clicked();
                 if state.busy {
                     ui.spinner();
                 }
@@ -513,7 +569,6 @@ impl App {
                     "선택한 항목의 파일을 영구 삭제합니다(휴지통을 거치지 않습니다). 계속할까요?",
                     "Files of the selected items will be permanently deleted (not moved to the Recycle Bin). Continue?",
                 ),
-                loc::t("정리", "Clean up"),
                 Action::StartCleanup,
             ));
         }
@@ -524,72 +579,111 @@ impl App {
     }
 
     fn about_window(&mut self, ctx: &egui::Context) {
-        let Some(about) = &self.about else { return };
+        if self.about.is_none() {
+            return;
+        }
         let mut close = false;
         let data = data_dir().to_string_lossy().into_owned();
         let logs = paths::join(&data, "logs");
         let version = env!("CARGO_PKG_VERSION");
-        let modal = Modal::new(Id::unique("about")).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.label(RichText::new("PathDock").size(28.0).strong());
-            ui.label(format!("{version} (Rust) · {} {}", loc::t("빌드", "Built"), about.build));
-            ui.label(RichText::new(&about.windows).weak());
-            ui.add_space(6.0);
-            ui.add(egui::Label::new(loc::t(
-                "폴더 즐겨찾기 · 파일 탐색 · 내장 터미널을 한 화면에 묶은 개발자용 작업 공간",
-                "A developer workspace that brings folder favorites, file browsing and a built-in terminal into one window",
-            ))
-            .wrap());
-            ui.add_space(8.0);
-            egui::Grid::new("shortcuts").striped(true).show(ui, |ui| {
-                for (keys, ko, en) in [
-                    ("Ctrl+F", "이름 검색", "Filter by name"),
-                    ("F2 / Delete", "이름 변경 / 삭제", "Rename / delete"),
-                    ("F5 / Backspace", "새로 고침 / 상위 폴더", "Refresh / up one level"),
-                    ("Ctrl+Shift+N", "새 폴더", "New folder"),
-                    ("Ctrl+H", "숨김 파일 표시", "Show hidden files"),
-                    ("Ctrl+Shift+C / V", "경로 복사 / 터미널에 입력", "Copy path / type into terminal"),
-                    ("Ctrl+Shift+T / W", "터미널 탭 열기 / 닫기", "Open / close terminal tab"),
-                    ("Ctrl+Tab", "다음 터미널 탭", "Next terminal tab"),
-                    ("Ctrl+Alt+C / E / L", "계산기 / 휴지통 비우기 / PC 정리", "Calculator / empty Recycle Bin / clean up"),
-                ] {
-                    ui.label(RichText::new(keys).strong());
-                    ui.label(loc::t(ko, en));
-                    ui.end_row();
-                }
+        let logo = self.logo(ctx);
+        let Some(about) = &self.about else { return };
+        let modal = Modal::new(Id::unique("about")).frame(window_frame(ctx)).show(ctx, |ui| {
+            ui.set_width(524.0);
+            close |= title_row(ui, loc::t("PathDock Rust 정보", "About PathDock Rust"));
+            ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 150.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Image::new((logo.id(), egui::vec2(72.0, 72.0))));
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(APP_NAME).font(style::bold(28.0)));
+                        ui.label(loc::ts(format!("버전 {version}"), format!("Version {version}")));
+                    });
+                });
+                ui.add_space(12.0);
+                ui.add(egui::Label::new(loc::t(
+                    "폴더 즐겨찾기 · 파일 탐색 · 내장 터미널을 한 화면에 묶은 개발자용 작업 공간",
+                    "A developer workspace that brings folder favorites, file browsing and a built-in terminal into one window",
+                ))
+                .wrap());
+                ui.add_space(12.0);
+                style::section(ui, icon::KEYBOARD, loc::t("기능과 단축키", "Features and shortcuts"), |ui| {
+                    ui.add(egui::Label::new(loc::t(
+                        "즐겨찾기 10칸(빈 칸 클릭=현재 폴더 등록, 우클릭=편집) · 탐색기 · 내장 터미널(PowerShell/명령 프롬프트, 여러 탭) · 탐색기와 터미널의 경로 동기화(양방향/단방향/끄기).",
+                        "10 favorite slots (click an empty one to register the current folder, right-click to edit) · explorer · built-in terminal (PowerShell/Command Prompt, tabs) · explorer/terminal path sync (both ways, one way, off).",
+                    ))
+                    .wrap());
+                    ui.add_space(6.0);
+                    ui.spacing_mut().interact_size.y = 16.0;
+                    let color = style::of(ui).accent_text;
+                    egui::Grid::new("shortcuts").spacing(egui::vec2(24.0, 4.0)).show(ui, |ui| {
+                        for (keys, ko, en) in [
+                            ("Enter / Backspace", "폴더·파일 열기 / 위 폴더로 (파일 목록)", "Open / parent folder (file list)"),
+                            ("F2 / Delete", "이름 변경 / 삭제 - 휴지통으로", "Rename / delete to Recycle Bin"),
+                            ("Ctrl+Shift+N", "새 폴더", "New folder"),
+                            ("Ctrl+C / X / V", "파일 복사 / 잘라내기 / 붙여넣기", "Copy / cut / paste files"),
+                            ("F5", "새로 고침", "Refresh"),
+                            ("Ctrl+F", "이름 검색 (Esc로 해제)", "Search names (Esc clears)"),
+                            ("Ctrl+Alt+C / E / L", "계산기 / 휴지통 비우기 / PC 정리", "Calculator / empty Recycle Bin / clean up"),
+                            ("Ctrl+Shift+T / W", "터미널 새 탭 / 현재 탭 닫기", "New terminal tab / close tab"),
+                            ("Ctrl+Tab / Ctrl+Shift+Tab", "다음 / 이전 터미널 탭", "Next / previous terminal tab"),
+                            ("Ctrl+C", "터미널: 선택이 있으면 복사, 없으면 실행 중단", "Terminal: copy selection, otherwise interrupt"),
+                            ("Ctrl+Shift+C / Ctrl+V", "터미널: 복사 / 붙여넣기", "Terminal: copy / paste"),
+                        ] {
+                            ui.label(RichText::new(keys).color(color));
+                            ui.label(loc::t(ko, en));
+                            ui.end_row();
+                        }
+                    });
+                });
+                style::section(ui, icon::INFO, loc::t("제품 정보", "Product"), |ui| {
+                    let row = |ui: &mut Ui, key: &str, value: &mut dyn FnMut(&mut Ui)| {
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui_with_layout(egui::vec2(80.0, 18.0), Layout::left_to_right(egui::Align::Min), |ui| {
+                                ui.set_min_width(80.0);
+                                ui.label(key);
+                            });
+                            ui.vertical(|ui| value(ui));
+                        });
+                        ui.add_space(2.0);
+                    };
+                    row(ui, loc::t("제작", "Author"), &mut |ui| {
+                        ui.label(RichText::new("PhulgrimLab").font(style::bold(style::font_size(ui))));
+                    });
+                    row(ui, loc::t("문의", "Contact"), &mut |ui| {
+                        if ui.link("phulgrimlab@gmail.com").clicked() {
+                            win::shell_execute("mailto:phulgrimlab@gmail.com", None, None, None);
+                        }
+                    });
+                    for (k, v) in [
+                        (loc::t("사용 기술", "Technologies"), "Rust, egui/eframe, Windows ConPTY"),
+                        (loc::t("데이터 폴더", "Data folder"), data.as_str()),
+                        (loc::t("로그 폴더", "Log folder"), logs.as_str()),
+                    ] {
+                        row(ui, k, &mut |ui| {
+                            ui.add(egui::Label::new(v).wrap());
+                        });
+                    }
+                });
+                ui.label(format!("{} {} · {}", loc::t("빌드", "Built"), about.build, about.windows));
+                ui.label(RichText::new("© 2026 PhulgrimLab. All rights reserved.").weak());
             });
-            ui.add_space(8.0);
-            egui::Grid::new("facts").show(ui, |ui| {
-                for (k, v) in [
-                    (loc::t("제작", "Author"), "PhulgrimLab".to_string()),
-                    (loc::t("문의", "Contact"), "phulgrimlab@gmail.com".to_string()),
-                    (loc::t("사용 기술", "Technologies"), "Rust, egui/eframe, Windows ConPTY".to_string()),
-                    (loc::t("데이터 폴더", "Data folder"), data.clone()),
-                    (loc::t("로그 폴더", "Log folder"), logs.clone()),
-                ] {
-                    ui.label(RichText::new(k).weak());
-                    ui.label(v);
-                    ui.end_row();
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                close |= style::dialog_button(ui, loc::t("닫기", "Close"), true, true).clicked();
+                if style::dialog_button(ui, loc::t("로그 폴더 열기", "Open log folder"), false, true).clicked() {
+                    win::shell_execute(&logs, None, None, None);
                 }
-            });
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if style::tool_button(ui, icon::COPY, ui.visuals().text_color(), Some(loc::t("정보 복사", "Copy info")), "").clicked() {
+                if style::dialog_button(ui, loc::t("정보 복사", "Copy info"), false, true).clicked() {
                     let info = format!(
-                        "PathDock {version} (Rust)\r\n{} {} · {}\r\nPhulgrimLab · phulgrimlab@gmail.com",
+                        "{APP_NAME} {version}\r\n{} {} · {}\r\nPhulgrimLab · phulgrimlab@gmail.com",
                         loc::t("빌드", "Built"),
                         about.build,
                         about.windows
                     );
                     self.actions.push(Action::CopyText(info));
                 }
-                if ui.button(loc::t("로그 폴더 열기", "Open log folder")).clicked() {
-                    win::shell_execute(&logs, None, None, None);
-                }
-                if ui.button(loc::t("메일 보내기", "Send mail")).clicked() {
-                    win::shell_execute("mailto:phulgrimlab@gmail.com", None, None, None);
-                }
-                close = ui.button(loc::t("닫기", "Close")).clicked();
             });
         });
         if close || modal.should_close() {

@@ -9,10 +9,17 @@
 - 원본 저장소 `C:\Works_PhulGrimLab\PathDock`은 변경하지 않음(`.vscode/`는 원래 있던 미추적 폴더).
 
 ## 완료
-- 전체 1차 포팅(egui/eframe), release 빌드 성공(`rust\target\release\pathdock.exe`, 약 9.5MB, 관리자 권한 요구).
+- 전체 1차 포팅(egui/eframe), release 빌드 성공(`rust\target\release\pathdock-rust.exe`, 약 9.5MB, 관리자 권한 요구).
 - `cargo test`: 27개 통과, 2개는 평소 제외(`--ignored`, 1회 통과). `cargo clippy --all-targets` 경고 0.
 - 화면 확인: 어두운/밝은 테마, 1개/4분할, PowerShell/cmd 프롬프트.
 - 빌드 방법, 구조, 원본과 다른 점: `rust\README.md`.
+
+## 추가 작업: WPF판 화면 맞추기 (2026-12-26, 커밋·푸시함)
+- 사용자 요청 "wpf 버전과 최대한 유사한 UI로". 화면 코드를 WPF 캡처 기준으로 다시 씀(직접 그린 제목 표시줄, 카드, 슬라이더 등).
+- `cargo test` 27개 통과, clippy 경고 0, release 빌드와 실제 창/최대화 확인.
+- 제품 이름을 `PathDock Rust`(exe `pathdock-rust.exe`)로 구분. 설정 폴더는 그대로 `%APPDATA%\PathDock.Rust`.
+- 창 끌기/가장자리 크기 조절은 마우스로 직접 확인하지 않음.
+- 비교용 캡처 테스트: README "원본과 다른 점" 참고. WPF판은 `dotnet build src/PathDock.App -c Release -p:Platform=x64` 후 `PATHDOCK_DATA_DIR`로 임시 설정을 줘서 띄움.
 
 ## 남은 일
 1. **사용자 확인 필요 — 터미널 한글 IME** (`cargo run --release`, 터미널 클릭, 한글 상태)
