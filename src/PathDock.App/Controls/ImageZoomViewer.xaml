@@ -17,11 +17,14 @@
               MouseLeftButtonDown="OnViewportMouseDown"
               MouseMove="OnViewportMouseMove"
               MouseLeftButtonUp="OnViewportMouseUp">
-            <Image x:Name="Img" HorizontalAlignment="Left" VerticalAlignment="Top" Stretch="Fill" SnapsToDevicePixels="False">
-                <Image.RenderTransform>
-                    <TranslateTransform x:Name="Pan" />
-                </Image.RenderTransform>
-            </Image>
+            <!-- 그림은 Canvas 안에 둔다: 확대된 그림 크기가 그림 영역(칸)의 크기를 키우지 못하게 한다(Canvas는 자식 크기를 차지하지 않는다). -->
+            <Canvas IsHitTestVisible="False">
+                <Image x:Name="Img" Stretch="Fill" SnapsToDevicePixels="False">
+                    <Image.RenderTransform>
+                        <TranslateTransform x:Name="Pan" />
+                    </Image.RenderTransform>
+                </Image>
+            </Canvas>
 
             <!-- 작은 뷰: 확대되어 그림 일부만 보일 때만 나타난다. 흰 테두리 사각형이 지금 보이는 부분. 누르거나 끌면 그 위치로 이동 -->
             <Border x:Name="MiniMap" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,8,0" Visibility="Collapsed"
@@ -44,7 +47,7 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <Slider x:Name="ZoomSlider" Grid.Column="0" Margin="4,0,8,0" VerticalAlignment="Center" Minimum="0" Maximum="1" Value="0"
+                <Slider x:Name="ZoomSlider" Grid.Column="0" Margin="4,0,8,0" VerticalAlignment="Center" Minimum="0" Maximum="1" Value="0" SmallChange="0.02" LargeChange="0.1" IsMoveToPointEnabled="True"
                         ValueChanged="OnSliderValueChanged" ToolTip="{loc:T '확대/축소 (마우스 휠도 가능)', 'Zoom (mouse wheel also works)'}" />
                 <TextBlock x:Name="PercentText" Grid.Column="1" MinWidth="52" TextAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextFillColorPrimaryBrush}" />

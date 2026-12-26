@@ -92,6 +92,7 @@ public partial class ImageZoomViewer : UserControl
     {
         var viewer = (ImageZoomViewer)d;
         viewer._isFit = true; // 다른 그림: 맞춤으로 시작한다.
+        viewer._requestedKey = null; // 그림이 바뀌면 고해상도 요청 기록도 지운다(A→B→A에서도 다시 요청).
         viewer.Relayout();
     }
 
@@ -115,6 +116,9 @@ public partial class ImageZoomViewer : UserControl
     }
 
     private double Dpi => VisualTreeHelper.GetDpi(this).DpiScaleX;
+
+    /// <summary>가장 작게 줄일 배율: 맞춤 배율과 100% 중 작은 쪽(작은 그림은 맞춤이 100%보다 커도 50%·100%로 줄일 수 있다).</summary>
+    private double MinZoom => Math.Min(_fitZoom, 1.0);
 
     private bool HasImage => PixelWidth > 0 && PixelHeight > 0;
 
@@ -143,7 +147,7 @@ public partial class ImageZoomViewer : UserControl
         double dpi = Dpi;
         _fitZoom = Math.Min(vw * dpi / PixelWidth, vh * dpi / PixelHeight);
         double maxZoom = Math.Max(MaxZoom, _fitZoom);
-        _zoom = _isFit ? _fitZoom : Math.Clamp(_zoom, _fitZoom, maxZoom);
+        _zoom = _isFit ? _fitZoom : Math.Clamp(_zoom, MinZoom, maxZoom);
 
         double w = PixelWidth * _zoom / dpi, h = PixelHeight * _zoom / dpi;
         Img.Width = w;
@@ -166,10 +170,10 @@ public partial class ImageZoomViewer : UserControl
         PercentText.Text = HasImage ? percent : string.Empty;
         AutomationProperties.SetName(PercentText, PercentText.Text);
         double maxZoom = Math.Max(MaxZoom, _fitZoom);
-        bool canZoom = HasImage && maxZoom > _fitZoom * FitTolerance;
+        bool canZoom = HasImage && maxZoom > MinZoom * FitTolerance;
         ZoomSlider.IsEnabled = canZoom;
         _updatingSlider = true;
-        ZoomSlider.Value = canZoom ? Math.Clamp(Math.Log(_zoom / _fitZoom) / Math.Log(maxZoom / _fitZoom), 0, 1) : 0;
+        ZoomSlider.Value = canZoom ? Math.Clamp(Math.Log(_zoom / MinZoom) / Math.Log(maxZoom / MinZoom), 0, 1) : 0;
         _updatingSlider = false;
     }
 
@@ -182,7 +186,14 @@ public partial class ImageZoomViewer : UserControl
             MiniMap.Visibility = Visibility.Collapsed;
             return;
         }
-        double scale = Math.Min(MiniMapMaxWidth / PixelWidth, MiniMapMaxHeight / PixelHeight);
+        // 작은 뷰는 그림 영역의 일부(최대 약 30%)만 차지하게 한다: 좁은 칸에서 확대한 그림을 가리지 않도록.
+        double maxW = Math.Min(MiniMapMaxWidth, vw * 0.3), maxH = Math.Min(MiniMapMaxHeight, vh * 0.3);
+        if (maxW < 36 || maxH < 28)
+        {
+            MiniMap.Visibility = Visibility.Collapsed; // 칸이 너무 작아 작은 뷰를 둘 자리가 없다.
+            return;
+        }
+        double scale = Math.Min(maxW / PixelWidth, maxH / PixelHeight);
         double mw = Math.Max(8, Math.Round(PixelWidth * scale)), mh = Math.Max(8, Math.Round(PixelHeight * scale));
         MiniImg.Width = mw;
         MiniImg.Height = mh;
@@ -227,12 +238,12 @@ public partial class ImageZoomViewer : UserControl
         {
             return;
         }
-        newZoom = Math.Clamp(newZoom, _fitZoom, Math.Max(MaxZoom, _fitZoom));
+        newZoom = Math.Clamp(newZoom, MinZoom, Math.Max(MaxZoom, _fitZoom));
         double ratio = newZoom / _zoom;
         _offsetX = anchor.X - (anchor.X - _offsetX) * ratio;
         _offsetY = anchor.Y - (anchor.Y - _offsetY) * ratio;
         _zoom = newZoom;
-        _isFit = newZoom <= _fitZoom * FitTolerance;
+        _isFit = newZoom <= _fitZoom * FitTolerance && newZoom * FitTolerance >= _fitZoom;
         Relayout();
     }
 
@@ -263,7 +274,7 @@ public partial class ImageZoomViewer : UserControl
             return; // 코드가 막대를 갱신하는 중이거나 그림이 없을 때는 사용자 조작이 아니다.
         }
         double maxZoom = Math.Max(MaxZoom, _fitZoom);
-        ZoomAt(_fitZoom * Math.Pow(maxZoom / _fitZoom, e.NewValue), ViewportCenter);
+        ZoomAt(MinZoom * Math.Pow(maxZoom / MinZoom, e.NewValue), ViewportCenter);
     }
 
     private void OnViewportMouseWheel(object sender, MouseWheelEventArgs e)

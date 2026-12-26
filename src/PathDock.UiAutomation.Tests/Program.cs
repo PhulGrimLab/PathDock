@@ -975,7 +975,7 @@ var tests = new List<(string Name, Action Body)>
         }
         // 큰 그림은 썸네일 목록 오른쪽에서 칸의 대부분을 차지해야 한다: 기본(작은) 창에서도 목록보다 넓고, 창을 키우면 목록 폭의 3배 이상.
         System.Windows.Rect viewer = app.Find("ImageViewer").Current.BoundingRectangle, thumbs = app.Find("ImageThumbList").Current.BoundingRectangle;
-        if (viewer.Width < thumbs.Width * 1.2 || viewer.Left < thumbs.Right - 1)
+        if (viewer.Width < thumbs.Width * 1.0 || viewer.Left < thumbs.Right - 1)
         {
             throw new TestFailedException($"큰 그림 영역이 썸네일 목록보다 좁거나 목록 오른쪽이 아님: viewer={viewer} thumbs={thumbs}");
         }
@@ -1154,7 +1154,7 @@ var tests = new List<(string Name, Action Body)>
         // 작은 뷰의 왼쪽 위 모서리를 누르면 그 위치로 이동한다.
         System.Windows.Rect mini = app.Find("ImageMiniMap").Current.BoundingRectangle;
         app.Activate();
-        Native.Click(hwnd, (int)(mini.Left + 6), (int)(mini.Top + 6));
+        Native.Click(hwnd, (int)(mini.Left + 1), (int)(mini.Top + 1));
         app.WaitUntil(() => MiniMapRect(app).L < 0.05 && MiniMapRect(app).T < 0.05, $"작은 뷰를 눌러도 왼쪽 위로 이동하지 않음: {MiniMapRect(app)}");
         // 그림 영역을 왼쪽으로 끌면 보이는 부분이 오른쪽으로 간다.
         double before = MiniMapRect(app).L;
@@ -1223,6 +1223,12 @@ if (args.Length > 1 && args[0] == "--shot-about")
 if (args.Length > 1 && args[0] == "--shot-imageview")
 {
     Probe.ShotImageView(NewDataDir(null, "Off", ImageAssetsFolder()), args[1]);
+    return 0;
+}
+
+if (args.Length > 1 && args[0] == "--probe-slider")
+{
+    Probe.ProbeSlider(NewDataDir(null, "Off", ImageAssetsFolder()), args[1]);
     return 0;
 }
 

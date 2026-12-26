@@ -55,4 +55,38 @@ public static class Probe
         Native.CaptureWindow(new IntPtr(app.Window.Current.NativeWindowHandle), pngPath);
         Console.WriteLine("저장: " + pngPath);
     }
+    /// <summary>진단용: 슬라이더 막대를 실제 마우스로 끌어 배율/그려진 크기를 출력한다. 사용: --probe-slider 출력경로.png</summary>
+    public static void ProbeSlider(string dataDir, string pngPath)
+    {
+        using var app = AppDriver.Launch(dataDir);
+        ((WindowPattern)app.Window.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Maximized);
+        app.Select("LayoutSingleButton");
+        app.Toggle("ImageViewButton");
+        app.WaitUntil(() => app.Exists("ImageZoomPercent") && app.Find("ImageViewInfo").Current.Name.Contains('×'), "준비 안 됨");
+        Thread.Sleep(1000);
+        app.Click("ImageZoom400");
+        Thread.Sleep(800);
+        Thread.Sleep(1500);
+        var hwnd = new IntPtr(app.Window.Current.NativeWindowHandle);
+        app.Activate();
+        System.Windows.Rect s = app.Find("ImageZoomSlider").Current.BoundingRectangle;
+        Console.WriteLine($"slider rect {s} start {app.Find("ImageZoomPercent").Current.Name}");
+        int y = (int)(s.Top + s.Height / 2);
+        double[] fr = { };
+        foreach (double f in fr)
+        {
+            double cur = ((RangeValuePattern)app.Find("ImageZoomSlider").GetCurrentPattern(RangeValuePattern.Pattern)).Current.Value;
+            int fromX = (int)(s.Left + 10 + (s.Width - 20) * cur);
+            int toX = (int)(s.Left + 10 + (s.Width - 20) * f);
+            app.Activate();
+            Native.Drag(hwnd, fromX, y, toX, y);
+            Thread.Sleep(500);
+            double val = ((RangeValuePattern)app.Find("ImageZoomSlider").GetCurrentPattern(RangeValuePattern.Pattern)).Current.Value;
+            var r = app.Find("ImageViewer").Current.BoundingRectangle;
+            Console.WriteLine($"drag {cur:0.00}->{f:0.00}: slider={val:0.000} percent={app.Find("ImageZoomPercent").Current.Name} img={r.Width:0}x{r.Height:0} px={app.Find("ImageViewer").Current.HelpText} mini={(app.Exists("ImageMiniMap") ? app.Find("ImageMiniMap").Current.Name : "-")} vr={app.Find("ImageViewer").Current.BoundingRectangle}");
+        }
+        app.Activate();
+        Native.CaptureWindow(hwnd, pngPath);
+    }
 }
+
