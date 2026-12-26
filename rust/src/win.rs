@@ -12,7 +12,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
-    SetClipboardData,
+    SetClipboardData, GetClipboardSequenceNumber,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Performance::{
@@ -312,6 +312,11 @@ pub fn clipboard_files() -> Option<(Vec<String>, bool)> {
         .collect();
     let effect = clipboard.get(drop_effect_format()).and_then(|d| Some(u32::from_le_bytes(d.get(0..4)?.try_into().ok()?))).unwrap_or(0);
     (!files.is_empty()).then_some((files, effect & 2 != 0 && effect & 1 == 0))
+}
+
+/// 클립보드 내용이 바뀔 때마다 늘어나는 번호.
+pub fn clipboard_sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 pub fn clear_clipboard() {

@@ -353,6 +353,21 @@ fn late_recycle_bin_answer_keeps_the_open_dialog() {
     assert!(matches!(&f.app().dialog, Some(Dialog::Confirm { action: Action::Quit, .. })));
 }
 
+#[test]
+fn shift_selection_follows_items_after_resort() {
+    let mut f = Fixture::new("resort");
+    f.ready();
+    let pane = &mut f.app().panes[0];
+    let at = |pane: &crate::pane::Pane, name: &str| (0..pane.view.len()).find(|i| pane.row_at(*i).unwrap().item.name == name).unwrap();
+    let start = at(pane, "note.txt");
+    pane.click(start, false, false);
+    pane.sort = Some((pathdock::explorer::SortKey::Name, false));
+    pane.refresh_view();
+    let end = at(pane, "pic.png");
+    pane.click(end, false, true);
+    assert_eq!(pane.selected.iter().collect::<Vec<_>>(), ["note.txt", "pic.png"]);
+}
+
 /// 화면 확인용 그림을 만든다(화면 없이 렌더링).
 /// `PATHDOCK_SHOTS=<폴더>`와 `PATHDOCK_SHOT_DIR=<보여 줄 폴더>`를 지정하고 `cargo test screenshots -- --ignored`.
 #[test]

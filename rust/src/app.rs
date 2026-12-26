@@ -40,7 +40,7 @@ pub enum Msg {
     Drives(Vec<DriveEntry>),
     Usage(win::SystemUsage),
     ShowWindow,
-    TransferDone { moving: bool, done: usize, errors: Vec<String>, cancelled: bool, from_clipboard: bool, dest: String, sources: Vec<String> },
+    TransferDone { moving: bool, done: usize, errors: Vec<String>, cancelled: bool, clipboard: Option<u32>, dest: String, sources: Vec<String> },
     DeleteDone { errors: Vec<String>, paths: Vec<String> },
     RecycleInfo(Option<(u64, u64)>),
     RecycleEmptied(Result<(), String>),
@@ -511,9 +511,10 @@ impl App {
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
-                Msg::TransferDone { moving, done, errors, cancelled, from_clipboard, dest, sources } => {
+                Msg::TransferDone { moving, done, errors, cancelled, clipboard, dest, sources } => {
                     self.transfer = None;
-                    if from_clipboard && moving && errors.is_empty() && !cancelled {
+                    // 그 사이 다른 것을 복사했으면 건드리지 않는다.
+                    if clipboard == Some(win::clipboard_sequence()) && moving && errors.is_empty() && !cancelled {
                         win::clear_clipboard();
                     }
                     self.cache.invalidate_with_ancestors(&dest);
@@ -565,7 +566,7 @@ impl App {
         }
     }
 
-    fn transfer(&mut self, pane: usize, sources: Vec<String>, dest: String, moving: bool, from_clipboard: bool) {
+    fn transfer(&mut self, pane: usize, sources: Vec<String>, dest: String, moving: bool, clipboard: Option<u32>) {
         if self.transfer.is_some() {
             self.warn(loc::t(
                 "다른 복사/이동 작업이 진행 중입니다. 끝난 뒤에 다시 시도하세요",
@@ -615,7 +616,7 @@ impl App {
                 done_bytes.store(before + size, Ordering::Relaxed);
             }
             errors.iter().for_each(|e| logger::warn(format!("복사/이동 실패: {e}")));
-            let _ = tx.send(Msg::TransferDone { moving, done, errors, cancelled, from_clipboard, dest, sources });
+            let _ = tx.send(Msg::TransferDone { moving, done, errors, cancelled, clipboard, dest, sources });
             ctx.request_repaint();
         });
     }
@@ -716,14 +717,15 @@ impl App {
             }
             Action::Paste(i) => {
                 let dest = self.panes[i].path().to_string();
+                let sequence = win::clipboard_sequence();
                 if let Some((files, cut)) = win::clipboard_files().filter(|_| !dest.is_empty()) {
-                    self.transfer(i, files, dest, cut, true);
+                    self.transfer(i, files, dest, cut, Some(sequence));
                 }
             }
             Action::Drop { pane, sources, dest, ctrl, shift } => {
                 match fileops::decide_drop(&sources, &dest, ctrl, shift) {
                     fileops::DropEffect::None => {}
-                    effect => self.transfer(pane, sources, dest, effect == fileops::DropEffect::Move, false),
+                    effect => self.transfer(pane, sources, dest, effect == fileops::DropEffect::Move, None),
                 }
             }
             Action::CancelTransfer => {

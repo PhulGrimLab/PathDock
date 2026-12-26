@@ -71,6 +71,7 @@ pub fn rename(path: &str, new_name: &str) -> io::Result<String> {
     if let Some(e) = validate_name(new_name) {
         return Err(io::Error::other(e));
     }
+    check_exact_path(path)?;
     let parent = paths::parent(path).ok_or_else(|| err("루트는 이름을 바꿀 수 없습니다.", "A root folder cannot be renamed."))?;
     let target = paths::join(&parent, new_name);
     if !exists(path) {
@@ -174,6 +175,18 @@ unsafe extern "system" fn copy_callback(
     COPYPROGRESSROUTINE_PROGRESS(u32::from(state.cancel.load(Ordering::Relaxed)))
 }
 
+/// Windows는 끝의 점과 공백을 떼고 해석해, 그런 이름에 작업하면 옆의 다른 항목에 적용된다.
+pub fn check_exact_path(path: &str) -> io::Result<()> {
+    let odd = path.split('\\').any(|part| part != "." && part != ".." && (part.ends_with('.') || part.ends_with(' ')));
+    if odd {
+        return Err(err(
+            format!("이름이 점이나 공백으로 끝나는 항목은 다른 항목과 혼동될 수 있어 작업하지 않습니다: {path}"),
+            format!("Names ending in a dot or space can be mistaken for another item, so nothing was done: {path}"),
+        ));
+    }
+    Ok(())
+}
+
 /// 파일 하나 복사. CopyFileExW는 속성, 수정 시각, 대체 데이터 스트림(Zone.Identifier 포함)을 함께 옮긴다.
 fn copy_file(source: &str, target: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
@@ -223,6 +236,7 @@ fn copy_dir(source: &Path, target: &str, progress: &mut dyn FnMut(u64), cancel: 
         let meta = entry.metadata()?;
         let attrs = meta.file_attributes();
         let child = paths::join(target, &name);
+        check_exact_path(&entry.path().to_string_lossy())?;
         if attrs & paths::ATTR_DIRECTORY != 0 {
             if cancel.load(Ordering::Relaxed) {
                 return Err(cancelled());
@@ -242,6 +256,7 @@ fn copy_dir(source: &Path, target: &str, progress: &mut dyn FnMut(u64), cancel: 
 }
 
 fn copy_into_core(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<(String, Copied)> {
+    check_exact_path(source)?;
     let trimmed = source.trim_end_matches('\\');
     let meta = std::fs::metadata(source).map_err(|_| not_found())?;
     let is_dir = meta.is_dir();
@@ -317,6 +332,7 @@ fn remove_copied(file: &Path) -> io::Result<()> {
 }
 
 pub fn move_into(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<String> {
+    check_exact_path(source)?;
     let meta = std::fs::symlink_metadata(source).map_err(|_| not_found())?;
     let is_dir = meta.file_attributes() & paths::ATTR_DIRECTORY != 0;
     let is_link = meta.file_attributes() & paths::ATTR_REPARSE != 0;
@@ -371,6 +387,7 @@ pub fn uses_recycle_bin(path: &str) -> bool {
 
 /// 휴지통으로 삭제. 휴지통에 담을 수 없으면 Windows가 다시 묻는다(조용히 영구 삭제하지 않는다).
 pub fn delete_to_recycle_bin(path: &str) -> io::Result<()> {
+    check_exact_path(path)?;
     if !exists(path) {
         return Err(not_found());
     }
@@ -485,6 +502,26 @@ mod tests {
         std::fs::write(&late, "again").unwrap();
         move_across(&src, &create_folder(&d, "dest2").unwrap(), &mut |_| {}, &no).unwrap();
         assert!(!Path::new(&src).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn names_ending_in_a_dot_do_not_touch_the_sibling() {
+        let dir = temp_dir("dotname");
+        let d = dir.to_string_lossy().into_owned();
+        let no = AtomicBool::new(false);
+        let plain = paths::join(&d, "foo");
+        std::fs::write(&plain, "plain").unwrap();
+        let dotted = paths::join(&d, "foo.");
+        std::fs::write(format!(r"\\?\{dotted}"), "dotted").unwrap();
+        let dest = create_folder(&d, "dest").unwrap();
+        assert!(rename(&dotted, "bar").is_err());
+        assert!(move_into(&dotted, &dest, &mut |_| {}, &no).is_err());
+        assert!(copy_into(&dotted, &dest, &mut |_| {}, &no).is_err());
+        assert!(copy_into(&d, &create_folder(&std::env::temp_dir().to_string_lossy(), &format!("pd-dot-{}", std::process::id())).unwrap(), &mut |_| {}, &no).is_err());
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "plain");
+        let _ = std::fs::remove_file(format!(r"\\?\{dotted}"));
+        let _ = std::fs::remove_dir_all(paths::join(&std::env::temp_dir().to_string_lossy(), &format!("pd-dot-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(dir);
     }
 

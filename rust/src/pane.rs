@@ -115,6 +115,7 @@ impl Pane {
     }
 
     pub fn set_listing(&mut self, rows: Vec<Row>, same_folder: bool) {
+        let marks = self.marks(); // 행을 바꾸기 전에 이름을 기억한다.
         self.rows = rows;
         if same_folder {
             let names: BTreeSet<&str> = self.rows.iter().map(|r| r.item.name.as_str()).collect();
@@ -128,10 +129,20 @@ impl Pane {
             self.image_view = ImageView::default();
             self.scroll_to_cursor = true;
         }
-        self.refresh_view();
+        self.rebuild_view(if same_folder { marks } else { [None, None] });
+    }
+
+    /// 키보드 커서와 Shift 선택 기준점이 가리키는 항목의 이름.
+    fn marks(&self) -> [Option<String>; 2] {
+        [self.cursor, self.anchor].map(|i| self.row_at(i).map(|r| r.item.name.clone()))
     }
 
     pub fn refresh_view(&mut self) {
+        let marks = self.marks();
+        self.rebuild_view(marks);
+    }
+
+    fn rebuild_view(&mut self, marks: [Option<String>; 2]) {
         let needle = self.filter.to_lowercase();
         self.view = (0..self.rows.len())
             .filter(|i| needle.is_empty() || self.rows[*i].item.name.to_lowercase().contains(&needle))
@@ -144,8 +155,11 @@ impl Pane {
             };
             self.view.sort_by(|a, b| explorer::compare(fields(*a), fields(*b), key, ascending));
         }
-        self.cursor = self.cursor.min(self.view.len().saturating_sub(1));
-        self.anchor = self.anchor.min(self.view.len().saturating_sub(1));
+        // 순서가 바뀌어도 같은 항목을 가리킨다. 사라졌으면 비슷한 위치에 둔다.
+        let last = self.view.len().saturating_sub(1);
+        let [cursor, anchor] = marks.map(|name| name.and_then(|n| self.view.iter().position(|i| self.rows[*i].item.name == n)));
+        self.cursor = cursor.unwrap_or(self.cursor.min(last));
+        self.anchor = anchor.unwrap_or(self.anchor.min(last));
     }
 
     pub fn row_at(&self, view_index: usize) -> Option<&Row> {

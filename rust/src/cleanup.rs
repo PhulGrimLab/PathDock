@@ -197,6 +197,9 @@ fn delete_inside(root: &str, path: &Path) -> bool {
     const READ_ATTRIBUTES: u32 = 0x80;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    if crate::fileops::check_exact_path(&path.to_string_lossy()).is_err() {
+        return false;
+    }
     let Ok(file) = std::fs::OpenOptions::new()
         .access_mode(DELETE | READ_ATTRIBUTES)
         .share_mode(7)
