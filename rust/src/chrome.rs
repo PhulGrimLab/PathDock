@@ -223,7 +223,7 @@ impl App {
                 .on_hover_text(loc::t("더블 클릭: 달력 열기", "Double-click: open calendar"))
                 .double_clicked()
             {
-                win::shell_execute("ms-actioncenter:", None, None, None);
+                self.actions.push(Action::OpenAsUser("ms-actioncenter:".into()));
             }
         }
         ctx.request_repaint_after(Duration::from_secs(1));

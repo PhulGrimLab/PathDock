@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -18,20 +18,15 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, PWSTR};
 
-/// 핸들 값을 스레드 사이에 넘기기 위한 포장. 소유권은 Pty가 가진다.
-#[derive(Clone, Copy)]
-struct Handle(isize);
-
-impl Handle {
-    fn get(self) -> HANDLE {
-        HANDLE(self.0 as *mut c_void)
-    }
+fn raw(handle: &OwnedHandle) -> HANDLE {
+    HANDLE(handle.as_raw_handle())
 }
 
 pub struct Pty {
     /// 닫으면 None(이후의 크기 변경은 무시).
     console: Arc<Mutex<Option<isize>>>,
-    process: Handle,
+    /// 대기 스레드와 함께 가진다. 둘 다 놓아야 닫히므로 닫힌(재사용된) 핸들을 건드리지 않는다.
+    process: Arc<OwnedHandle>,
     input: Sender<Vec<u8>>,
     closed: Arc<AtomicBool>,
 }
@@ -97,6 +92,7 @@ impl Pty {
             ClosePseudoConsole(console);
         })?;
 
+        let process = Arc::new(process);
         let closed = Arc::new(AtomicBool::new(false));
         let mut reader = out_read;
         std::thread::Builder::new().name("conpty-read".into()).spawn({
@@ -113,12 +109,12 @@ impl Pty {
         })?;
         std::thread::Builder::new().name("conpty-wait".into()).spawn({
             let closed = closed.clone();
+            let process = process.clone();
             move || {
                 let mut code = 0;
                 unsafe {
-                    WaitForSingleObject(process.get(), INFINITE);
-                    let _ = GetExitCodeProcess(process.get(), &mut code);
-                    let _ = CloseHandle(process.get()); // 이 스레드가 마지막 사용자.
+                    WaitForSingleObject(raw(&process), INFINITE);
+                    let _ = GetExitCodeProcess(raw(&process), &mut code);
                 }
                 if !closed.load(Ordering::Relaxed) {
                     on_exit(code);
@@ -148,7 +144,7 @@ impl Pty {
     }
 }
 
-unsafe fn start_process(console: HPCON, command_line: &str, cwd: Option<&str>, extra_env: &[(&str, &str)]) -> io::Result<Handle> {
+unsafe fn start_process(console: HPCON, command_line: &str, cwd: Option<&str>, extra_env: &[(&str, &str)]) -> io::Result<OwnedHandle> {
     unsafe {
         let mut bytes = 0usize;
         let _ = InitializeProcThreadAttributeList(None, 1, None, &mut bytes);
@@ -190,18 +186,16 @@ unsafe fn start_process(console: HPCON, command_line: &str, cwd: Option<&str>, e
         DeleteProcThreadAttributeList(list);
         result?;
         let _ = CloseHandle(pi.hThread);
-        Ok(Handle(pi.hProcess.0 as isize))
+        Ok(OwnedHandle::from_raw_handle(pi.hProcess.0))
     }
 }
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        let already_exited = self.closed.swap(true, Ordering::SeqCst);
-        if !already_exited {
-            // 대기 스레드가 핸들을 닫기 전이어야 유효하다. 이미 끝난 프로세스면 실패할 뿐이다.
-            unsafe {
-                let _ = TerminateProcess(self.process.get(), 0);
-            }
+        self.closed.store(true, Ordering::SeqCst);
+        // 이미 끝난 프로세스면 실패할 뿐이다.
+        unsafe {
+            let _ = TerminateProcess(raw(&self.process), 0);
         }
         // ClosePseudoConsole은 출력이 비워질 때까지 멈출 수 있어 별도 스레드에서 부른다.
         if let Some(h) = self.console.lock().unwrap().take() {

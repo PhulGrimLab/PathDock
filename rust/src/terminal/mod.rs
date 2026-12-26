@@ -29,6 +29,8 @@ pub struct State {
     pub idle: bool,
     pub cwd: Option<String>,
     pub pending: Option<String>,
+    /// 주입한 cd가 아직 끝나지 않았을 때의 목적지.
+    heading: Option<String>,
     expected: Option<String>,
     events: Vec<SessionEvent>,
 }
@@ -84,6 +86,7 @@ impl Shared {
         let command = {
             let mut s = self.state.lock().unwrap();
             s.expected = paths::normalize(path);
+            s.heading = s.expected.clone();
             s.set_idle(false);
             change_directory_command(s.shell, path)
         };
@@ -105,6 +108,7 @@ impl Shared {
                     ParserEvent::Cwd(p) => s.cwd_reported(&p),
                     ParserEvent::Prompt => {
                         s.set_idle(true);
+                        s.heading = None;
                         if let Some(p) = s.pending.take()
                             && !s.cwd.as_deref().is_some_and(|c| paths::are_same(c, &p))
                         {
@@ -163,6 +167,7 @@ impl Session {
                 idle: false,
                 cwd: None,
                 pending: None,
+                heading: None,
                 expected: None,
                 events: Vec::new(),
             }),
@@ -170,18 +175,19 @@ impl Session {
             wake: Box::new(wake),
         });
         let system = system_directory();
+        // 관리자 권한 셸이므로 일반 권한이 바꿀 수 있는 프로필(-NoProfile)과 AutoRun(/D)은 실행하지 않는다.
         let (command, env): (String, &[(&str, &str)]) = match shell {
             // -EncodedCommand는 PowerShell 5.1이 CLIXML을 출력해 화면을 더럽히므로 -Command로 넘긴다.
             TerminalShell::PowerShell => (
                 format!(
-                    "\"{system}\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoExit -ExecutionPolicy Bypass -Command \"{}\"",
+                    "\"{system}\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass -Command \"{}\"",
                     shell_integration_command(&token)
                 ),
                 &[],
             ),
             // cmd는 현재 폴더의 실행 파일을 먼저 찾는다. 관리자 권한 앱이 폴더를 따라 이동하므로 그 검색을 끈다.
             TerminalShell::CommandPrompt => (
-                format!("\"{system}\\cmd.exe\" /K prompt $E]0;PD:{token}:0:$P?$T$E\\$P$G"),
+                format!("\"{system}\\cmd.exe\" /D /K prompt $E]0;PD:{token}:0:$P?$T$E\\$P$G"),
                 &[("NoDefaultCurrentDirectoryInExePath", "1")],
             ),
         };
@@ -219,9 +225,22 @@ impl Session {
     /// 사용자 입력. Enter가 들어 있으면 실행 중으로 본다.
     pub fn send_input(&self, input: &str) {
         if input.contains('\r') {
-            self.state().set_idle(false);
+            let mut s = self.state();
+            s.set_idle(false);
+            s.heading = None;
         }
         self.shared.write(input);
+    }
+
+    /// 셸이 향하는 폴더: 이동 중이면 그 목적지, 아니면 현재 폴더.
+    pub fn heading(&self) -> Option<String> {
+        let s = self.state();
+        s.heading.clone().or_else(|| s.cwd.clone())
+    }
+
+    /// 보류한 이동을 버린다(그 뒤에 목적지가 바뀌었을 때).
+    pub fn cancel_pending(&self) {
+        self.state().pending = None;
     }
 
     /// 셸을 path로 이동시킨다. 실행 중이면 마지막 요청만 보류했다가 다음 프롬프트에 적용하고 false.

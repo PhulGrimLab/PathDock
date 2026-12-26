@@ -325,6 +325,34 @@ fn image_view_acts_on_the_picture_shown() {
     assert_eq!(pane.image_items()[pane.image_selected].name, "pic2.png");
 }
 
+#[test]
+fn going_back_while_busy_drops_the_pending_move() {
+    let mut f = Fixture::new("pending");
+    f.ready();
+    let work = f.work.clone();
+    let alpha = paths::join(&work, "alpha");
+    f.click("terminal-screen");
+    f.text("Start-Sleep 3");
+    f.key(Modifiers::NONE, Key::Enter);
+    f.app().actions.push(Action::Navigate(0, alpha.clone()));
+    f.wait("이동 보류", |a| a.terminal.session().is_some_and(|s| s.state().pending.is_some()));
+    f.app().actions.push(Action::Navigate(0, work.clone()));
+    f.wait("되돌아감", |a| paths::are_same(a.panes[0].path(), &work) && !a.panes[0].loading);
+    f.wait("명령 종료", |a| a.terminal.session().is_some_and(|s| s.state().idle));
+    std::thread::sleep(Duration::from_millis(1500));
+    f.harness.run_steps(3);
+    assert!(paths::are_same(&Fixture::cwd(f.app()), &work), "터미널만 이전 목적지로 갔다");
+}
+
+#[test]
+fn late_recycle_bin_answer_keeps_the_open_dialog() {
+    let mut f = Fixture::new("late");
+    f.ready();
+    f.app().dialog = Some(Dialog::confirm("t", "m", Action::Quit));
+    f.app().recycle_info(Some((3, 10)));
+    assert!(matches!(&f.app().dialog, Some(Dialog::Confirm { action: Action::Quit, .. })));
+}
+
 /// 화면 확인용 그림을 만든다(화면 없이 렌더링).
 /// `PATHDOCK_SHOTS=<폴더>`와 `PATHDOCK_SHOT_DIR=<보여 줄 폴더>`를 지정하고 `cargo test screenshots -- --ignored`.
 #[test]

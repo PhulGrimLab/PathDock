@@ -149,14 +149,32 @@ fn open_unelevated(path: &str, directory: &str, verb: &str) -> windows::core::Re
     }
 }
 
+/// 주소(mailto:, ms-...:)나 폴더를 일반 권한으로 연다. 실패해도 관리자 권한으로 대신 열지 않는다.
+pub fn open_as_user(target: &str) -> LaunchResult {
+    if !is_elevated() {
+        return shell_execute(target, None, None, None);
+    }
+    match open_unelevated(target, "", "open") {
+        Ok(()) => LaunchResult::Ok,
+        Err(e) => {
+            logger::warn(format!("일반 권한 열기 실패: {target}: {e}"));
+            LaunchResult::Failed
+        }
+    }
+}
+
 /// 파일 열기. 관리자 권한일 때 문서류는 일반 권한으로 연다.
 pub fn open_file(path: &str, verb: &str) -> LaunchResult {
     let directory = paths::parent(path).unwrap_or_default();
     if is_elevated() && (verb == "openas" || explorer::opens_as_normal_user(paths::leaf(path))) {
-        match open_unelevated(path, &directory, verb) {
-            Ok(()) => return LaunchResult::Ok,
-            Err(e) => logger::warn(format!("일반 권한 열기 실패, 직접 실행: {path}: {e}")),
-        }
+        return match open_unelevated(path, &directory, verb) {
+            Ok(()) => LaunchResult::Ok,
+            Err(e) => {
+                // 관리자 권한으로 대신 열지 않는다.
+                logger::warn(format!("일반 권한 열기 실패: {path}: {e}"));
+                LaunchResult::Failed
+            }
+        };
     }
     shell_execute(path, None, Some(&directory), Some(verb))
 }

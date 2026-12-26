@@ -78,6 +78,8 @@ pub enum Action {
     ClearFavorite(usize),
     ResetFavorites,
     OpenKnown(String),
+    /// 외부 프로그램으로 연다(관리자 권한을 넘기지 않는다).
+    OpenAsUser(String),
     NewTab,
     CloseTab(usize),
     CloseTabConfirmed(usize),
@@ -430,7 +432,8 @@ impl App {
             return;
         }
         let Some(session) = self.terminal.session() else { return };
-        let current = session.state().cwd.clone();
+        let current = session.heading();
+        session.cancel_pending(); // 새 목적지가 이전에 보류한 이동을 대신한다.
         match decide_sync(self.settings.sync_mode, Direction::ExplorerToTerminal, &path, false, current.as_deref()) {
             SyncDecision::Deliver(p) => {
                 session.request_cd(&p);
@@ -539,26 +542,7 @@ impl App {
                     self.reload_visible(false);
                     self.refresh_drives();
                 }
-                Msg::RecycleInfo(info) => match info {
-                    Some((0, _)) => self.success(loc::t("휴지통이 이미 비어 있습니다.", "The Recycle Bin is already empty.")),
-                    info => {
-                        let what = info.map_or_else(
-                            || loc::t("휴지통의 항목", "the items in the Recycle Bin").to_string(),
-                            |(n, bytes)| {
-                                let (n, size) = (explorer::group_digits(n), explorer::format_size(bytes));
-                                loc::ts(format!("휴지통의 {n}개 항목({size})"), format!("{n} item(s) ({size}) in the Recycle Bin"))
-                            },
-                        );
-                        self.dialog = Some(Dialog::confirm(
-                            loc::t("휴지통 비우기", "Empty Recycle Bin"),
-                            loc::ts(
-                                format!("{what}을 영구 삭제합니다. 되돌릴 수 없습니다. 계속할까요?"),
-                                format!("Permanently delete {what}? This cannot be undone."),
-                            ),
-                            Action::EmptyRecycleBin,
-                        ));
-                    }
-                },
+                Msg::RecycleInfo(info) => self.recycle_info(info),
                 Msg::RecycleEmptied(r) => match r {
                     Ok(()) => {
                         self.success(loc::t("휴지통을 비웠습니다.", "The Recycle Bin was emptied."));
@@ -636,14 +620,42 @@ impl App {
         });
     }
 
+    /// 휴지통 조회 결과로 확인 창을 띄운다. 늦게 도착해도 열려 있는 창은 바꾸지 않는다.
+    pub(crate) fn recycle_info(&mut self, info: Option<(u64, u64)>) {
+        if self.dialog.is_some() || self.settings_open || self.cleanup.is_some() || self.about.is_some() {
+            self.warn(loc::t("다른 창이 열려 있어 휴지통 비우기를 취소했습니다.", "Emptying the Recycle Bin was cancelled because another window is open."));
+            return;
+        }
+        match info {
+            Some((0, _)) => self.success(loc::t("휴지통이 이미 비어 있습니다.", "The Recycle Bin is already empty.")),
+            info => {
+                let what = info.map_or_else(
+                    || loc::t("휴지통의 항목", "the items in the Recycle Bin").to_string(),
+                    |(n, bytes)| {
+                        let (n, size) = (explorer::group_digits(n), explorer::format_size(bytes));
+                        loc::ts(format!("휴지통의 {n}개 항목({size})"), format!("{n} item(s) ({size}) in the Recycle Bin"))
+                    },
+                );
+                self.dialog = Some(Dialog::confirm(
+                    loc::t("휴지통 비우기", "Empty Recycle Bin"),
+                    loc::ts(
+                        format!("{what}을 영구 삭제합니다. 되돌릴 수 없습니다. 계속할까요?"),
+                        format!("Permanently delete {what}? This cannot be undone."),
+                    ),
+                    Action::EmptyRecycleBin,
+                ));
+            }
+        }
+    }
+
     fn open_item(&mut self, pane: usize, path: &str, is_dir: bool) {
         if is_dir {
             self.navigate(pane, path, Origin::User, None);
         } else if win::open_file(path, "open") == win::LaunchResult::Failed {
             let name = paths::leaf(path);
             self.warn(loc::ts(
-                format!("파일을 열 수 없습니다: {name} (연결된 프로그램이 없거나 실행할 수 없습니다)"),
-                format!("Cannot open the file: {name} (no associated program, or it cannot be run)"),
+                format!("파일을 열 수 없습니다: {name} (연결된 프로그램이 없거나 일반 권한으로 실행할 수 없습니다)"),
+                format!("Cannot open the file: {name} (no associated program, or it cannot be run without elevation)"),
             ));
         }
     }
@@ -879,6 +891,11 @@ impl App {
             Action::ResetFavorites => {
                 self.settings.favorites.clear();
                 self.save_settings();
+            }
+            Action::OpenAsUser(target) => {
+                if win::open_as_user(&target) == win::LaunchResult::Failed {
+                    self.warn(loc::ts(format!("열 수 없습니다: {target}"), format!("Cannot open: {target}")));
+                }
             }
             Action::OpenKnown(path) => self.navigate(self.active, &path, Origin::User, None),
             Action::NewTab => {

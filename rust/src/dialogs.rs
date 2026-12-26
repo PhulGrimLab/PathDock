@@ -583,6 +583,7 @@ impl App {
             return;
         }
         let mut close = false;
+        let mut open = None;
         let data = data_dir().to_string_lossy().into_owned();
         let logs = paths::join(&data, "logs");
         let version = env!("CARGO_PKG_VERSION");
@@ -653,7 +654,7 @@ impl App {
                     });
                     row(ui, loc::t("문의", "Contact"), &mut |ui| {
                         if ui.link("phulgrimlab@gmail.com").clicked() {
-                            win::shell_execute("mailto:phulgrimlab@gmail.com", None, None, None);
+                            open = Some("mailto:phulgrimlab@gmail.com".to_string());
                         }
                     });
                     for (k, v) in [
@@ -673,7 +674,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 close |= style::dialog_button(ui, loc::t("닫기", "Close"), true, true).clicked();
                 if style::dialog_button(ui, loc::t("로그 폴더 열기", "Open log folder"), false, true).clicked() {
-                    win::shell_execute(&logs, None, None, None);
+                    open = Some(logs.clone());
                 }
                 if style::dialog_button(ui, loc::t("정보 복사", "Copy info"), false, true).clicked() {
                     let info = format!(
@@ -686,6 +687,9 @@ impl App {
                 }
             });
         });
+        if let Some(target) = open {
+            self.actions.push(Action::OpenAsUser(target));
+        }
         if close || modal.should_close() {
             self.about = None;
         }
