@@ -198,8 +198,25 @@ fn copy_file(source: &str, target: &str, progress: &mut dyn FnMut(u64), cancel: 
     }
 }
 
-fn copy_dir(source: &Path, target: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool, skipped_links: &mut bool) -> io::Result<()> {
+/// 복사한 원본. 이동에서는 여기에 적힌 것만, 그 뒤 바뀌지 않았을 때 지운다.
+#[derive(Default)]
+struct Copied {
+    files: Vec<(std::path::PathBuf, Stamp)>,
+    /// 바깥 폴더부터.
+    dirs: Vec<std::path::PathBuf>,
+    skipped_links: bool,
+}
+
+type Stamp = (u64, u64);
+
+fn stamp(path: &Path) -> io::Result<Stamp> {
+    let m = std::fs::metadata(path)?;
+    Ok((m.file_size(), m.last_write_time()))
+}
+
+fn copy_dir(source: &Path, target: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool, done: &mut Copied) -> io::Result<()> {
     std::fs::create_dir(target)?;
+    done.dirs.push(source.to_path_buf());
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -211,18 +228,20 @@ fn copy_dir(source: &Path, target: &str, progress: &mut dyn FnMut(u64), cancel: 
                 return Err(cancelled());
             }
             if attrs & paths::ATTR_REPARSE != 0 {
-                *skipped_links = true; // 링크는 따라가지 않는다(순환 방지).
+                done.skipped_links = true; // 링크는 따라가지 않는다(순환 방지).
                 continue;
             }
-            copy_dir(&entry.path(), &child, progress, cancel, skipped_links)?;
+            copy_dir(&entry.path(), &child, progress, cancel, done)?;
         } else {
+            let before = stamp(&entry.path())?;
             copy_file(&entry.path().to_string_lossy(), &child, progress, cancel)?;
+            done.files.push((entry.path(), before));
         }
     }
     Ok(())
 }
 
-fn copy_into_core(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<(String, bool)> {
+fn copy_into_core(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<(String, Copied)> {
     let trimmed = source.trim_end_matches('\\');
     let meta = std::fs::metadata(source).map_err(|_| not_found())?;
     let is_dir = meta.is_dir();
@@ -230,10 +249,10 @@ fn copy_into_core(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cance
         return Err(err("폴더를 자기 자신 안으로 복사할 수 없습니다.", "A folder cannot be copied into itself."));
     }
     let target = unique_target(dest, paths::leaf(trimmed), is_dir);
-    let mut skipped = false;
+    let mut done = Copied::default();
     if is_dir {
         // 링크 자체를 끌어 온 경우에도 그 안을 읽어 복사한다(원본 링크는 건드리지 않는다).
-        let result = copy_dir(Path::new(source), &target, progress, cancel, &mut skipped);
+        let result = copy_dir(Path::new(source), &target, progress, cancel, &mut done);
         if let Err(e) = result {
             if is_cancelled(&e) {
                 let _ = std::fs::remove_dir_all(&target); // 방금 만든 반쯤 복사된 결과만 지운다.
@@ -241,13 +260,60 @@ fn copy_into_core(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cance
             return Err(e);
         }
     } else {
+        let before = stamp(Path::new(source))?;
         copy_file(source, &target, progress, cancel)?;
+        done.files.push((source.into(), before));
     }
-    Ok((target, skipped))
+    Ok((target, done))
 }
 
 pub fn copy_into(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<String> {
-    copy_into_core(source, dest, progress, cancel).map(|r| r.0)
+    let (copied, done) = copy_into_core(source, dest, progress, cancel)?;
+    if done.skipped_links {
+        return Err(err(
+            format!("링크 폴더(정션/심볼릭 링크, 클라우드 폴더 등)는 복사하지 않았습니다. 나머지는 복사했습니다: {copied}"),
+            format!("Linked folders (junctions, symbolic links, cloud folders) were not copied. Everything else was: {copied}"),
+        ));
+    }
+    Ok(copied)
+}
+
+/// 다른 드라이브로 옮긴다: 복사한 뒤, 복사해 둔 그대로인 원본만 지운다.
+fn move_across(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<String> {
+    let (copied, done) = copy_into_core(source, dest, progress, cancel)?;
+    if done.skipped_links {
+        return Err(err(
+            format!("폴더 안에 링크(정션/심볼릭 링크)가 있어 복사만 하고 원본은 지우지 않았습니다: {copied}"),
+            format!("The folder contains links (junctions/symbolic links), so it was copied but the original was not deleted: {copied}"),
+        ));
+    }
+    let mut kept = 0;
+    for (file, before) in &done.files {
+        if stamp(file).ok() != Some(*before) || remove_copied(file).is_err() {
+            kept += 1;
+        }
+    }
+    // 비어 있는 폴더만 지워진다. 복사 뒤에 생긴 파일이 있으면 남는다.
+    for dir in done.dirs.iter().rev() {
+        let _ = std::fs::remove_dir(dir);
+    }
+    if kept > 0 || done.dirs.first().is_some_and(|d| d.exists()) {
+        return Err(err(
+            format!("복사는 했지만, 그 사이 새로 생기거나 바뀌었거나 지울 수 없는 원본은 남겨 두었습니다: {copied}"),
+            format!("Copied, but originals that are new, changed or cannot be deleted were kept: {copied}"),
+        ));
+    }
+    Ok(copied)
+}
+
+fn remove_copied(file: &Path) -> io::Result<()> {
+    std::fs::remove_file(file).or_else(|_| {
+        let mut permissions = std::fs::metadata(file)?.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(file, permissions)?;
+        std::fs::remove_file(file)
+    })
 }
 
 pub fn move_into(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<String> {
@@ -271,16 +337,7 @@ pub fn move_into(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel
     if is_link && is_dir {
         return Err(err("링크 폴더는 다른 드라이브로 옮길 수 없습니다.", "A linked folder cannot be moved to another drive."));
     }
-    let (copied, skipped) = copy_into_core(source, &dest_full, progress, cancel)?;
-    if skipped {
-        return Err(err(
-            format!("폴더 안에 링크(정션/심볼릭 링크)가 있어 복사만 하고 원본은 지우지 않았습니다: {copied}"),
-            format!("The folder contains links (junctions/symbolic links), so it was copied but the original was not deleted: {copied}"),
-        ));
-    }
-    // remove_dir_all은 링크를 따라가지 않고 링크 자체만 지운다.
-    if is_dir { std::fs::remove_dir_all(source)? } else { std::fs::remove_file(source)? }
-    Ok(copied)
+    move_across(source, &dest_full, progress, cancel)
 }
 
 /// 진행률 분모: 파일 또는 폴더 전체 크기(링크 제외, 읽을 수 없는 항목은 건너뜀).
@@ -410,6 +467,28 @@ mod tests {
     }
 
     #[test]
+    fn move_across_keeps_files_that_appear_during_the_copy() {
+        let dir = temp_dir("moveacross");
+        let d = dir.to_string_lossy().into_owned();
+        let no = AtomicBool::new(false);
+        let src = create_folder(&d, "src").unwrap();
+        let sub = create_folder(&src, "sub").unwrap();
+        std::fs::write(paths::join(&sub, "a.txt"), "hello").unwrap();
+        let dest = create_folder(&d, "dest").unwrap();
+        let late = paths::join(&src, "late.txt");
+        let result = move_across(&src, &dest, &mut |_| std::fs::write(&late, "new").unwrap(), &no);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(&late).unwrap(), "new");
+        assert!(!Path::new(&sub).exists(), "복사한 것은 지운다");
+
+        std::fs::remove_file(&late).unwrap();
+        std::fs::write(&late, "again").unwrap();
+        move_across(&src, &create_folder(&d, "dest2").unwrap(), &mut |_| {}, &no).unwrap();
+        assert!(!Path::new(&src).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn junctions_are_not_followed() {
         let dir = temp_dir("junction");
         let d = dir.to_string_lossy().into_owned();
@@ -422,8 +501,8 @@ mod tests {
         assert!(status.status.success());
 
         let dest = create_folder(&d, "dest").unwrap();
-        let copied = copy_into(&src, &dest, &mut |_| {}, &no).unwrap();
-        assert!(!Path::new(&paths::join(&copied, "link")).exists());
+        assert!(copy_into(&src, &dest, &mut |_| {}, &no).is_err(), "건너뛴 링크를 알린다");
+        assert!(!Path::new(&paths::join(&paths::join(&dest, "src"), "link")).exists());
         std::fs::remove_dir_all(&src).unwrap();
         assert!(Path::new(&paths::join(&outside, "keep.txt")).exists());
         let _ = std::fs::remove_dir_all(dir);

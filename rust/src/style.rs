@@ -207,7 +207,7 @@ pub fn font_size(ui: &Ui) -> f32 {
 
 /// 시스템 글꼴을 읽어 한글과 아이콘을 표시할 수 있게 한다.
 pub fn install_fonts(ctx: &egui::Context) {
-    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let windir = pathdock::win::windows_directory();
     let mut fonts = FontDefinitions::default();
     let mut load = |name: &str, files: &[&str]| {
         let data = files.iter().find_map(|f| std::fs::read(format!(r"{windir}\Fonts\{f}")).ok())?;

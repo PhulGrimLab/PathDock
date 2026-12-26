@@ -1,4 +1,5 @@
 //! 경로 정규화, 안전한 파일 쓰기, 네트워크 경로 확인, 탐색기↔터미널 경로 동기화 판단.
+use std::os::windows::io::AsRawHandle;
 use crate::loc;
 use crate::logger;
 use crate::settings::SyncMode;
@@ -181,22 +182,26 @@ pub fn dir_exists(path: &str) -> bool {
 
 /// 링크(정션/심볼릭)를 모두 푼 실제 경로. 열 수 없으면 절대 경로 그대로.
 pub fn real_path(path: &str) -> String {
-    use std::os::windows::io::AsRawHandle;
     let full = normalize(path).unwrap_or_else(|| path.to_string());
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     let Ok(file) = std::fs::OpenOptions::new().access_mode(0).share_mode(7).custom_flags(BACKUP_SEMANTICS).open(&full) else {
         return full;
     };
+    final_path(&file).unwrap_or(full)
+}
+
+/// 열린 핸들이 실제로 가리키는 경로(정션/링크를 모두 푼 결과).
+pub fn final_path(file: &std::fs::File) -> Option<String> {
     let mut buf = vec![0u16; 32768];
     let n = unsafe { GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(0)) } as usize;
     if n == 0 || n >= buf.len() {
-        return full;
+        return None;
     }
     let result = String::from_utf16_lossy(&buf[..n]);
     if let Some(unc) = result.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{unc}");
+        return Some(format!(r"\\{unc}"));
     }
-    result.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(result)
+    Some(result.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(result))
 }
 
 /// 동기화 판단 결과. 호출 측(화면)이 대상에 전달한다.

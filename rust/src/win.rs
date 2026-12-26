@@ -20,7 +20,7 @@ use windows::Win32::System::Performance::{
     PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
 };
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-use windows::Win32::System::SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::SystemInformation::{GetSystemWindowsDirectoryW, GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
     AttachThreadInput, CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, GetSystemTimes, INFINITE,
     OpenProcessToken, SetEvent, WaitForSingleObject,
@@ -29,7 +29,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::UI::Shell::{
     FOLDERID_Downloads, IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellView, IShellWindows, KF_FLAG_DEFAULT,
-    SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOSOUND, SHGetKnownFolderPath,
+    SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOSOUND, SHGetKnownFolderPath, FOLDERID_Profile,
     SHQUERYRBINFO, SHQueryRecycleBinW, SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -52,7 +52,23 @@ pub fn downloads_folder() -> String {
 }
 
 pub fn user_profile() -> String {
-    std::env::var("USERPROFILE").unwrap_or_else(|_| r"C:\".into())
+    known_folder(&FOLDERID_Profile).unwrap_or_else(|| r"C:\".into())
+}
+
+// 관리자 권한으로 지우거나 실행할 위치는 일반 권한이 바꿀 수 있는 환경 변수에서 읽지 않는다.
+pub fn known_folder(id: &GUID) -> Option<String> {
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as *const c_void));
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+pub fn windows_directory() -> String {
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
+    if n == 0 || n >= buf.len() { r"C:\Windows".into() } else { String::from_utf16_lossy(&buf[..n]) }
 }
 
 pub fn desktop_folder() -> String {
@@ -180,7 +196,7 @@ pub fn open_file(path: &str, verb: &str) -> LaunchResult {
 }
 
 pub fn show_in_explorer(path: &str) -> LaunchResult {
-    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let windir = windows_directory();
     shell_execute(&paths::join(&windir, "explorer.exe"), Some(&format!("/select,\"{path}\"")), None, None)
 }
 
@@ -403,7 +419,7 @@ pub fn open_calculator() {
     if found != 0 {
         bring_to_front(found);
     } else {
-        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let windir = windows_directory();
         shell_execute(&format!(r"{windir}\System32\calc.exe"), None, None, None);
     }
 }

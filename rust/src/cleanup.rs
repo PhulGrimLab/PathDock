@@ -1,10 +1,18 @@
 //! PC 정리: 정해진 캐시/임시 폴더의 크기 계산과 삭제, 메모리 정리.
 use crate::{paths, win};
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_INFO_EX,
+    FILE_DISPOSITION_INFO_EX_FLAGS, FileDispositionInfoEx, SetFileInformationByHandle,
+};
+use windows::Win32::UI::Shell::{
+    FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
+};
 use windows::Win32::System::ProcessStatus::{EmptyWorkingSet, EnumProcesses};
 use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA};
 
@@ -27,16 +35,15 @@ pub struct Totals {
     pub skipped: u64,
 }
 
-fn env_path(name: &str, parts: &[&str]) -> Option<PathBuf> {
-    let base = std::env::var_os(name).filter(|v| !v.is_empty())?;
-    Some(parts.iter().fold(PathBuf::from(base), |p, s| p.join(s)))
+fn under(base: Option<String>, parts: &[&str]) -> Option<PathBuf> {
+    Some(parts.iter().fold(PathBuf::from(base?), |p, s| p.join(s)))
 }
 
 pub fn folder_specs() -> Vec<FolderSpec> {
     let day = Some(Duration::from_secs(24 * 60 * 60));
-    let local = |p: &[&str]| env_path("LOCALAPPDATA", p);
-    let common = |p: &[&str]| env_path("ProgramData", p);
-    let windows = |p: &[&str]| env_path("SystemRoot", p);
+    let local = |p: &[&str]| under(win::known_folder(&FOLDERID_LocalAppData), p);
+    let common = |p: &[&str]| under(win::known_folder(&FOLDERID_ProgramData), p);
+    let windows = |p: &[&str]| under(Some(win::windows_directory()), p);
     let spec = |korean, english, description_ko, description_en, folders: Vec<Option<PathBuf>>, older_than| FolderSpec {
         korean,
         english,
@@ -52,7 +59,7 @@ pub fn folder_specs() -> Vec<FolderSpec> {
         "User temp files",
         "프로그램이 만들어 두고 지우지 않은 임시 파일(최근 24시간 안에 바뀐 파일은 남김)",
         "Leftover temp files from programs (files changed in the last 24 hours are kept)",
-        vec![Some(std::env::temp_dir())],
+        vec![local(&["Temp"])],
         day,
     );
     user_temp.skip_top_level = &[".net"];
@@ -131,14 +138,16 @@ pub fn is_safe_root(folder: &Path) -> bool {
         Ok(m) if !is_link(&m) => {}
         _ => return false,
     }
-    let var = |n: &str| std::env::var(n).unwrap_or_default();
+    let known = |id| win::known_folder(id).unwrap_or_default();
     let profile = win::user_profile();
     let protected = [
-        var("SystemRoot"),
+        win::windows_directory(),
+        known(&FOLDERID_ProgramData),
+        known(&FOLDERID_ProgramFiles),
+        known(&FOLDERID_ProgramFilesX86),
         profile.clone(),
-        paths::join(&profile, "Documents"),
+        known(&FOLDERID_Documents),
         win::desktop_folder(),
-        var("ProgramFiles"),
         win::downloads_folder(),
     ];
     !protected.iter().filter(|p| !p.is_empty()).any(|p| {
@@ -147,7 +156,7 @@ pub fn is_safe_root(folder: &Path) -> bool {
     })
 }
 
-fn visit(dir: &Path, is_root: bool, spec: &FolderSpec, cutoff: Option<SystemTime>, delete: bool, totals: &mut Totals, cancel: &AtomicBool) {
+fn visit(root: &str, dir: &Path, spec: &FolderSpec, cutoff: Option<SystemTime>, delete: bool, totals: &mut Totals, cancel: &AtomicBool) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let entries: Vec<_> = entries.flatten().collect();
     for entry in entries {
@@ -157,15 +166,15 @@ fn visit(dir: &Path, is_root: bool, spec: &FolderSpec, cutoff: Option<SystemTime
         let name = entry.file_name().to_string_lossy().into_owned();
         // symlink_metadata를 다시 읽는다: 열거한 뒤 링크로 바뀌었을 수 있다.
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
-        if is_link(&meta) || (is_root && spec.skip_top_level.iter().any(|s| s.eq_ignore_ascii_case(&name))) {
+        if is_link(&meta) || (dir == Path::new(root) && spec.skip_top_level.iter().any(|s| s.eq_ignore_ascii_case(&name))) {
             continue;
         }
         let old_enough = |m: &std::fs::Metadata| cutoff.is_none_or(|c| m.modified().is_ok_and(|t| t < c));
         if meta.is_dir() {
             let old = old_enough(&meta);
-            visit(&entry.path(), false, spec, cutoff, delete, totals, cancel);
+            visit(root, &entry.path(), spec, cutoff, delete, totals, cancel);
             if delete && spec.file_prefixes.is_empty() && old {
-                let _ = std::fs::remove_dir(entry.path()); // 비어 있을 때만 성공한다.
+                delete_inside(root, &entry.path()); // 폴더는 비어 있을 때만 지워진다.
             }
             continue;
         }
@@ -173,7 +182,7 @@ fn visit(dir: &Path, is_root: bool, spec: &FolderSpec, cutoff: Option<SystemTime
         if !old_enough(&meta) || !(spec.file_prefixes.is_empty() || spec.file_prefixes.iter().any(|p| lower.starts_with(p))) {
             continue;
         }
-        if !delete || delete_file(&entry.path(), &meta) {
+        if !delete || delete_inside(root, &entry.path()) {
             totals.bytes += meta.len();
             totals.files += 1;
         } else {
@@ -182,24 +191,36 @@ fn visit(dir: &Path, is_root: bool, spec: &FolderSpec, cutoff: Option<SystemTime
     }
 }
 
-fn delete_file(path: &Path, meta: &std::fs::Metadata) -> bool {
-    let mut permissions = meta.permissions();
-    let read_only = permissions.readonly();
-    if read_only {
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        if std::fs::set_permissions(path, permissions.clone()).is_err() {
-            return false;
-        }
+/// 열거한 뒤 상위 폴더가 정션으로 바뀔 수 있으므로, 연 핸들이 root 안에 있는지 확인하고 그 핸들로 지운다.
+fn delete_inside(root: &str, path: &Path) -> bool {
+    const DELETE: u32 = 0x0001_0000;
+    const READ_ATTRIBUTES: u32 = 0x80;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .access_mode(DELETE | READ_ATTRIBUTES)
+        .share_mode(7)
+        .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
+        .open(path)
+    else {
+        return false;
+    };
+    let inside = paths::final_path(&file).is_some_and(|p| p.to_uppercase().starts_with(&format!("{}\\", root.to_uppercase())));
+    if !inside || !file.metadata().is_ok_and(|m| !is_link(&m)) {
+        return false;
     }
-    if std::fs::remove_file(path).is_ok() {
-        return true;
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_INFO_EX_FLAGS(FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0),
+    };
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfoEx,
+            std::ptr::from_ref(&info).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
     }
-    if read_only {
-        permissions.set_readonly(true); // 못 지웠으면 속성을 원래대로.
-        let _ = std::fs::set_permissions(path, permissions);
-    }
-    false
+    .is_ok()
 }
 
 /// delete가 false면 크기만 센다.
@@ -207,8 +228,14 @@ pub fn run(spec: &FolderSpec, delete: bool, cancel: &AtomicBool) -> Totals {
     let mut totals = Totals::default();
     let cutoff = spec.older_than.and_then(|age| SystemTime::now().checked_sub(age));
     for folder in &spec.folders {
-        if folder.is_dir() && is_safe_root(folder) {
-            visit(folder, true, spec, cutoff, delete, &mut totals, cancel);
+        if !folder.is_dir() || !is_safe_root(folder) {
+            continue;
+        }
+        // 중간 폴더가 정션이면 다른 곳을 지우게 되므로 건너뛴다.
+        let root = folder.to_string_lossy().trim_end_matches('\\').to_string();
+        let real = paths::real_path(&root);
+        if real.trim_end_matches('\\').eq_ignore_ascii_case(&root) {
+            visit(&root, folder, spec, cutoff, delete, &mut totals, cancel);
         }
     }
     totals
@@ -246,6 +273,34 @@ mod tests {
         assert!(!is_safe_root(Path::new(r"C:\Users")));
         assert!(!is_safe_root(Path::new(&win::user_profile())));
         assert!(!is_safe_root(Path::new(r"C:\Windows")));
+    }
+
+    #[test]
+    fn delete_refuses_what_a_junction_leads_outside() {
+        let dir = temp_dir("cleanjunction");
+        let root = paths::real_path(&dir.join("root").to_string_lossy());
+        std::fs::create_dir_all(&root).unwrap();
+        let root = paths::real_path(&root);
+        std::fs::create_dir_all(dir.join("outside")).unwrap();
+        std::fs::write(dir.join("outside").join("keep"), "1").unwrap();
+        let link = Path::new(&root).join("swapped");
+        let ok = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J", &link.to_string_lossy(), &dir.join("outside").to_string_lossy()])
+            .output()
+            .unwrap();
+        assert!(ok.status.success());
+        assert!(!delete_inside(&root, &link.join("keep")));
+        assert!(dir.join("outside").join("keep").exists());
+
+        let readonly = Path::new(&root).join("r.tmp");
+        std::fs::write(&readonly, "1").unwrap();
+        let mut permissions = std::fs::metadata(&readonly).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&readonly, permissions).unwrap();
+        assert!(delete_inside(&root, &readonly));
+        assert!(!readonly.exists());
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
