@@ -438,6 +438,7 @@ impl App {
 
     pub fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        let keys_taken = self.modal_open() || ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&ctx);
         if !self.modal_open() {
             self.global_keys(&ctx);
         }
@@ -498,7 +499,8 @@ impl App {
         Self::window_resize(&ctx);
 
         // 아무 위젯도 초점을 갖지 않으면 키는 파일 목록의 것이다.
-        if !self.modal_open() && ctx.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(&ctx) {
+        // 입력칸·창이 이번 프레임의 Enter를 처리하며 초점을 놓거나 닫혔을 수 있어, 그리기 전 상태도 본다.
+        if !keys_taken && !self.modal_open() && ctx.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(&ctx) {
             self.list_keys();
         }
         self.drag_hint(&ctx);

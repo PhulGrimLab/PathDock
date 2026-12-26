@@ -271,6 +271,60 @@ fn keys_in_a_confirm_dialog_do_not_reach_the_shell() {
     assert!(f.app().terminal.session().unwrap().state().idle, "Enter가 셸에 전달되었다");
 }
 
+#[test]
+fn enter_in_a_text_box_does_not_open_the_selection() {
+    let mut f = Fixture::new("enter");
+    f.ready();
+    let work = f.work.clone();
+    // 열려도 안전하도록 폴더를 선택해 둔다.
+    f.click("alpha");
+    f.key(Modifiers::CTRL, Key::F);
+    f.text("al");
+    f.key(Modifiers::NONE, Key::Enter);
+    assert!(paths::are_same(f.app().panes[0].path(), &work), "검색창의 Enter가 선택 항목을 열었다");
+
+    f.app().panes[0].filter.clear();
+    f.app().panes[0].refresh_view();
+    f.step();
+    f.click("alpha");
+    let address = f.harness.get_all_by_value(&work).next().expect("주소창").rect().center();
+    f.click_at(address, egui::PointerButton::Primary);
+    f.key(Modifiers::NONE, Key::Enter);
+    f.wait("주소창 이동", |a| !a.panes[0].loading);
+    assert!(paths::are_same(f.app().panes[0].path(), &work), "주소창의 Enter가 선택 항목을 열었다");
+}
+
+#[test]
+fn image_view_acts_on_the_picture_shown() {
+    let mut f = Fixture::new("shown");
+    f.ready();
+    let work = PathBuf::from(f.work.clone());
+    std::fs::copy(work.join("pic.png"), work.join("pic2.png")).unwrap();
+    f.app().actions.push(Action::Refresh(0));
+    f.wait("새 그림", |a| a.panes[0].rows.len() == 4 && !a.panes[0].loading);
+    let shown = |f: &mut Fixture| {
+        let pane = &f.app().panes[0];
+        pane.selected_items().iter().map(|i| i.name.clone()).collect::<Vec<_>>()
+    };
+
+    // 목록에서 폴더를 고른 채 이미지 보기로 바꾸면 보이지 않는 폴더가 대상이 되면 안 된다.
+    f.click("alpha");
+    f.app().panes[0].image_mode = true;
+    f.harness.run_steps(3);
+    assert_eq!(shown(&mut f), ["pic.png"]);
+
+    f.key(Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(shown(&mut f), ["pic2.png"]);
+
+    // 정렬이 바뀌어도 같은 그림을 가리킨다.
+    f.app().panes[0].sort = Some((pathdock::explorer::SortKey::Name, false));
+    f.app().panes[0].refresh_view();
+    f.harness.run_steps(3);
+    assert_eq!(shown(&mut f), ["pic2.png"]);
+    let pane = &f.app().panes[0];
+    assert_eq!(pane.image_items()[pane.image_selected].name, "pic2.png");
+}
+
 /// 화면 확인용 그림을 만든다(화면 없이 렌더링).
 /// `PATHDOCK_SHOTS=<폴더>`와 `PATHDOCK_SHOT_DIR=<보여 줄 폴더>`를 지정하고 `cargo test screenshots -- --ignored`.
 #[test]

@@ -216,6 +216,39 @@ impl Pane {
         self.view.iter().map(|i| &self.rows[*i].item).filter(|i| !i.is_dir && explorer::is_image(&i.name)).cloned().collect()
     }
 
+    /// 이미지 보기에서는 화면에 보이는 그림이 곧 선택 항목이다(삭제·이름 변경·잘라내기의 대상).
+    /// 선택된 그림이 있으면 그것을, 없으면 마지막 위치의 그림을 고르고 그 번호를 돌려준다.
+    pub fn sync_image_selection(&mut self) -> Option<usize> {
+        let images = self.image_items();
+        let Some(last) = images.len().checked_sub(1) else {
+            self.selected.clear(); // 보이지 않는 항목이 작업 대상이 되지 않게 한다.
+            return None;
+        };
+        let index = images.iter().position(|i| self.selected.contains(&i.name)).unwrap_or(self.image_selected.min(last));
+        self.show_image(&images[index].name, index);
+        Some(index)
+    }
+
+    pub fn show_image(&mut self, name: &str, index: usize) {
+        if self.image_selected != index {
+            self.image_view = ImageView::default();
+        }
+        self.image_selected = index;
+        if self.selected.len() != 1 || !self.selected.contains(name) {
+            self.selected = [name.to_string()].into();
+        }
+    }
+
+    pub fn step_image(&mut self, delta: isize) {
+        let images = self.image_items();
+        if images.is_empty() {
+            return;
+        }
+        let index = (self.image_selected as isize + delta).clamp(0, images.len() as isize - 1) as usize;
+        self.show_image(&images[index].name, index);
+        self.scroll_to_cursor = true;
+    }
+
     pub fn summary(&self) -> String {
         let (mut folders, mut files, mut size) = (0u64, 0u64, 0u64);
         let (mut calculating, mut over) = (0u64, false);

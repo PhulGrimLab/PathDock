@@ -613,14 +613,14 @@ impl App {
 
     fn image_view(&mut self, ui: &mut Ui, i: usize) {
         let images = self.panes[i].image_items();
+        let shown = self.panes[i].sync_image_selection();
         if images.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(RichText::new(loc::t("이 폴더에는 이미지가 없습니다", "There are no images in this folder")).weak());
             });
             return;
         }
-        let index = self.panes[i].image_selected.min(images.len() - 1);
-        self.panes[i].image_selected = index;
+        let Some(index) = shown else { return };
         let area = ui.available_rect_before_wrap();
         let list_width = (area.width() * 0.3).min(170.0);
         let list = Rect::from_min_size(area.min, vec2(list_width, area.height()));
@@ -828,9 +828,7 @@ impl App {
                         Key::ArrowUp if m.alt => self.actions.push(Action::Up(i)),
                         Key::ArrowUp | Key::ArrowDown if pane.image_mode => {
                             let delta = if key == Key::ArrowUp { -1 } else { 1 };
-                            let count = pane.image_items().len() as isize;
-                            pane.image_selected = (pane.image_selected as isize + delta).clamp(0, (count - 1).max(0)) as usize;
-                            pane.image_view = Default::default();
+                            pane.step_image(delta);
                             pane.scroll_to_cursor = true;
                         }
                         Key::ArrowUp => {
