@@ -1,0 +1,272 @@
+//! 화면 없이 앱을 구동해 클릭/키 입력 흐름을 확인한다(실제 셸 사용, 파일은 임시 폴더만).
+//! 시스템 클립보드와 휴지통은 건드리지 않는다.
+use crate::app::{Action, App};
+use crate::dialogs::Dialog;
+use eframe::egui::{self, Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use pathdock::settings::{ExplorerLayout, SettingsService};
+use pathdock::{loc, paths};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+struct Fixture {
+    harness: Harness<'static, Option<App>>,
+    dir: PathBuf,
+    work: String,
+}
+
+impl Fixture {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("pathdock-ui-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let work = dir.join("work");
+        std::fs::create_dir_all(work.join("alpha")).unwrap();
+        std::fs::write(work.join("note.txt"), "hello").unwrap();
+        std::fs::write(work.join("alpha").join("inner.rs"), "fn main() {}").unwrap();
+        let image = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8 * 4, y as u8 * 5, 128]));
+        image.save(work.join("pic.png")).unwrap();
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let work = paths::normalize(&work.to_string_lossy()).unwrap();
+        let settings = serde_json::json!({ "PanePaths": [work, work, work, work], "Language": "ko" });
+        std::fs::write(data.join("settings.json"), settings.to_string()).unwrap();
+        loc::apply_code("ko");
+        let service = SettingsService::new(&data);
+        let settings = service.load();
+        let mut init = Some((settings, service, data));
+        let harness = Harness::builder().with_size(egui::vec2(1500.0, 900.0)).with_max_steps(8).with_step_dt(0.02).with_accessibility_check(false).build_ui_state(
+            move |ui, app: &mut Option<App>| {
+                if let Some((settings, service, data)) = init.take() {
+                    *app = Some(App::new(ui.ctx().clone(), 0, settings, service, None, &data));
+                    return; // 글꼴은 다음 프레임부터 적용된다.
+                }
+                let app = app.as_mut().unwrap();
+                app.poll();
+                app.draw(ui);
+                app.run_actions();
+            },
+            None,
+        );
+        Fixture { harness, dir, work }
+    }
+
+    fn app(&mut self) -> &mut App {
+        self.harness.state_mut().as_mut().unwrap()
+    }
+
+    fn step(&mut self) {
+        self.harness.step();
+    }
+
+    fn wait(&mut self, what: &str, f: impl Fn(&mut App) -> bool) {
+        let start = Instant::now();
+        loop {
+            self.step();
+            if f(self.app()) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "대기 시간 초과: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn ready(&mut self) {
+        self.wait("목록과 셸 준비", |a| {
+            a.panes[0].rows.len() == 3 && a.terminal.session().is_some_and(|s| s.state().idle && s.state().cwd.is_some())
+        });
+    }
+
+    fn center(&self, label: &str) -> egui::Pos2 {
+        self.harness.get_by_label(label).rect().center()
+    }
+
+    fn click_at(&mut self, pos: egui::Pos2, button: egui::PointerButton) {
+        let modifiers = Modifiers::NONE;
+        self.harness.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            self.harness.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
+        }
+        self.step();
+    }
+
+    fn click(&mut self, label: &str) {
+        let pos = self.center(label);
+        self.click_at(pos, egui::PointerButton::Primary);
+    }
+
+    fn double_click(&mut self, label: &str) {
+        let pos = self.center(label);
+        self.click_at(pos, egui::PointerButton::Primary);
+        self.click_at(pos, egui::PointerButton::Primary);
+    }
+
+    fn key(&mut self, modifiers: Modifiers, key: Key) {
+        self.harness.key_press_modifiers(modifiers, key);
+        self.harness.run_steps(6); // 키 누름/뗌이 프레임을 나눠 전달된다.
+    }
+
+    fn text(&mut self, text: &str) {
+        self.harness.event(egui::Event::Text(text.into()));
+        self.step();
+    }
+
+    fn cwd(app: &mut App) -> String {
+        app.terminal.session().and_then(|s| s.state().cwd.clone()).unwrap_or_default()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Some(mut app) = self.harness.state_mut().take() {
+            app.terminal.tabs.clear();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn explorer_and_terminal_stay_in_sync() {
+    let mut f = Fixture::new("sync");
+    f.ready();
+    let work = f.work.clone();
+    let alpha = paths::join(&work, "alpha");
+
+    // 폴더 두 번 클릭 → 탐색기와 터미널이 함께 이동.
+    f.double_click("alpha");
+    f.wait("탐색기 이동", |a| paths::are_same(a.panes[0].path(), &alpha) && !a.panes[0].loading);
+    f.wait("터미널 따라오기", |a| paths::are_same(&Fixture::cwd(a), &alpha));
+
+    // Backspace → 상위 폴더, 방금 나온 폴더가 선택된다.
+    f.key(Modifiers::NONE, Key::Backspace);
+    f.wait("상위로", |a| paths::are_same(a.panes[0].path(), &work) && !a.panes[0].loading);
+    assert!(f.app().panes[0].selected.contains("alpha"));
+    f.wait("터미널 상위로", |a| paths::are_same(&Fixture::cwd(a), &work));
+
+    // 터미널에서 직접 cd → 탐색기가 따라온다.
+    f.click("terminal-screen");
+    f.text("cd alpha");
+    f.key(Modifiers::NONE, Key::Enter);
+    f.wait("탐색기 따라오기", |a| paths::are_same(a.panes[0].path(), &alpha) && !a.panes[0].loading);
+
+    // 터미널에 초점이 있으면 Backspace/F2/Delete는 셸의 것이다.
+    f.text("x");
+    f.key(Modifiers::NONE, Key::Backspace);
+    assert!(f.app().dialog.is_none());
+    assert!(paths::are_same(f.app().panes[0].path(), &alpha));
+}
+
+#[test]
+fn file_operations_through_dialogs() {
+    let mut f = Fixture::new("files");
+    f.ready();
+    let work = PathBuf::from(f.work.clone());
+
+    // 시작 직후에는 터미널에 초점이 있다. 목록을 누르면 단축키가 목록 것이 된다.
+    f.click("pic.png");
+    // Ctrl+Shift+N → 기본 이름 그대로 Enter.
+    f.key(Modifiers::CTRL | Modifiers::SHIFT, Key::N);
+    assert!(matches!(f.app().dialog, Some(Dialog::Input { .. })));
+    f.step();
+    f.key(Modifiers::NONE, Key::Enter);
+    f.wait("새 폴더", |a| a.panes[0].rows.iter().any(|r| r.item.name == "새 폴더"));
+    assert!(work.join("새 폴더").is_dir());
+
+    // F2: 확장자를 뺀 부분이 선택되어 있어 바로 치면 된다.
+    f.wait("목록 갱신 완료", |a| !a.panes[0].loading);
+    f.click("note.txt");
+    f.key(Modifiers::NONE, Key::F2);
+    f.step();
+    f.text("renamed");
+    f.key(Modifiers::NONE, Key::Enter);
+    f.wait("이름 변경", |a| a.panes[0].rows.iter().any(|r| r.item.name == "renamed.txt"));
+    assert!(work.join("renamed.txt").is_file() && !work.join("note.txt").exists());
+
+    // Delete는 확인 창을 띄우고, 확인 창의 Enter는 취소다.
+    f.wait("목록 갱신 완료", |a| !a.panes[0].loading);
+    f.click("renamed.txt");
+    f.key(Modifiers::NONE, Key::Delete);
+    assert!(matches!(f.app().dialog, Some(Dialog::Confirm { .. })));
+    f.step();
+    f.key(Modifiers::NONE, Key::Enter);
+    assert!(f.app().dialog.is_none());
+    assert!(work.join("renamed.txt").is_file());
+
+    // 끌어 놓기(같은 드라이브) = 이동.
+    let source = work.join("renamed.txt").to_string_lossy().into_owned();
+    let dest = work.join("alpha").to_string_lossy().into_owned();
+    f.app().actions.push(Action::Drop { pane: 0, sources: vec![source], dest, ctrl: false, shift: false });
+    f.wait("이동", |a| a.transfer.is_none() && work.join("alpha").join("renamed.txt").is_file());
+    f.wait("알림", |a| a.info.as_ref().is_some_and(|i| !i.1));
+}
+
+#[test]
+fn drag_and_drop_with_the_pointer() {
+    let mut f = Fixture::new("drag");
+    f.ready();
+    let work = PathBuf::from(f.work.clone());
+    let (from, to) = (f.center("note.txt"), f.center("alpha"));
+    let button = egui::PointerButton::Primary;
+    let modifiers = Modifiers::NONE;
+    f.harness.event(egui::Event::PointerMoved(from));
+    f.harness.event(egui::Event::PointerButton { pos: from, button, pressed: true, modifiers });
+    f.step();
+    for t in [0.3, 0.6, 1.0] {
+        f.harness.event(egui::Event::PointerMoved(from.lerp(to, t)));
+        f.step();
+    }
+    f.harness.event(egui::Event::PointerButton { pos: to, button, pressed: false, modifiers });
+    f.step();
+    f.wait("끌어 놓아 이동", |a| a.transfer.is_none() && work.join("alpha").join("note.txt").is_file());
+}
+
+#[test]
+fn layouts_image_view_and_windows() {
+    let mut f = Fixture::new("views");
+    f.ready();
+    f.app().actions.push(Action::SetLayout(ExplorerLayout::Quad));
+    f.wait("4분할", |a| a.panes.iter().all(|p| p.rows.len() == 3));
+    f.app().actions.push(Action::SetLayout(ExplorerLayout::Single));
+    f.step();
+
+    f.app().panes[0].image_mode = true;
+    f.step();
+    let deadline = Instant::now();
+    while f.harness.query_by_label_contains("64×48").is_none() {
+        assert!(deadline.elapsed() < Duration::from_secs(20), "이미지 정보가 보이지 않음");
+        std::thread::sleep(Duration::from_millis(30));
+        f.step();
+    }
+    f.app().panes[0].image_mode = false;
+
+    for action in [Action::OpenSettings, Action::OpenAbout, Action::ToggleTheme, Action::NewTab] {
+        f.app().actions.push(action);
+        f.step();
+        f.step();
+        f.key(Modifiers::NONE, Key::Escape);
+        f.app().settings_open = false;
+        f.app().about = None;
+    }
+    assert_eq!(f.app().terminal.tabs.len(), 2);
+    f.key(Modifiers::CTRL, Key::Tab);
+    assert_eq!(f.app().terminal.selected, 0);
+    f.key(Modifiers::CTRL | Modifiers::SHIFT, Key::W);
+    assert_eq!(f.app().terminal.tabs.len(), 1);
+}
+
+#[test]
+fn keys_in_a_confirm_dialog_do_not_reach_the_shell() {
+    let mut f = Fixture::new("modal");
+    f.ready();
+    f.click("terminal-screen");
+    f.text("echo pd-should-not-run");
+    // 줄바꿈이 있는 붙여넣기는 확인 창을 띄운다.
+    f.harness.event(egui::Event::Paste("a\nb".into()));
+    f.harness.run_steps(3);
+    assert!(matches!(f.app().dialog, Some(Dialog::Confirm { .. })));
+    f.key(Modifiers::NONE, Key::Enter); // 취소
+    assert!(f.app().dialog.is_none());
+    std::thread::sleep(Duration::from_millis(500));
+    f.harness.run_steps(3);
+    assert!(f.app().terminal.session().unwrap().state().idle, "Enter가 셸에 전달되었다");
+}

@@ -1,0 +1,57 @@
+[package]
+name = "pathdock"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+authors = ["PhulgrimLab"]
+description = "Folder favorites, file explorer and embedded terminal in one window"
+build = "build.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "tiff", "webp"] }
+raw-window-handle = "0.6"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_NetworkManagement_WNet",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Registry",
+    "Win32_System_Variant",
+    "Win32_System_ProcessStatus",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_System_Ole",
+    "Data_Pdf",
+    "Storage_Streams",
+    "UI",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_System_SystemInformation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+    "Win32_System_Console",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_Com",
+]
+
+[dev-dependencies]
+egui_kittest = "0.38"
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
