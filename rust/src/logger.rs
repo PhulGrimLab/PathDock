@@ -50,15 +50,24 @@ fn write_loop(dir: PathBuf, rx: Receiver<Message>) {
         return;
     }
     delete_old(&dir);
+    let real = crate::paths::real_path(&dir.to_string_lossy());
     while let Ok(Message::Line(line)) = rx.recv() {
         let now = unsafe { GetLocalTime() };
         let path = dir.join(format!("pathdock-{:04}{:02}{:02}.log", now.wYear, now.wMonth, now.wDay));
-        if crate::paths::is_reparse_point(&path) {
-            continue;
-        }
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(f, "{line}");
-        }
+        append_line(&real, &path, &line);
+    }
+}
+
+/// 연 파일이 정말 시작할 때의 로그 폴더 안에 있을 때만 쓴다(실행 중에 폴더가 링크로 바뀌는 경우).
+fn append_line(real_dir: &str, path: &Path, line: &str) {
+    if crate::paths::is_reparse_point(path) {
+        return;
+    }
+    let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) else { return };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let expected = crate::paths::join(real_dir, &name);
+    if crate::paths::final_path(&f).is_some_and(|p| crate::paths::eq_ignore_case(&p, &expected)) {
+        let _ = writeln!(f, "{line}");
     }
 }
 
@@ -96,4 +105,29 @@ pub fn warn(message: impl AsRef<str>) {
 
 pub fn error(message: impl AsRef<str>) {
     push("ERROR", message.as_ref());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn does_not_follow_a_swapped_folder() {
+        let dir = crate::paths::tests::temp_dir("logswap");
+        let (logs, outside) = (dir.join("logs"), dir.join("outside"));
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let real = crate::paths::real_path(&logs.to_string_lossy());
+        let file = logs.join("a.log");
+        append_line(&real, &file, "one");
+        assert_eq!(fs::read_to_string(&file).unwrap().trim(), "one");
+
+        fs::remove_dir_all(&logs).unwrap();
+        let status = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&logs).arg(&outside).output().unwrap();
+        assert!(status.status.success());
+        append_line(&real, &file, "two");
+        assert!(fs::read_to_string(outside.join("a.log")).unwrap_or_default().is_empty());
+        let _ = fs::remove_dir(&logs);
+        let _ = fs::remove_dir_all(dir);
+    }
 }

@@ -199,7 +199,8 @@ impl App {
                 return;
             }
             InputKind::Rename { pane, path, is_dir } => {
-                if name == paths::leaf(path) {
+                // 앞에 공백이 있는 이름은 그대로 확인해도 바뀌지 않아야 한다.
+                if name == paths::leaf(path) || value.as_str() == paths::leaf(path) {
                     self.dialog = None;
                     return;
                 }

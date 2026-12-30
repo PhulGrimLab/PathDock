@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // 함께 링크한 DLL은 System32에서만 찾는다(실행 파일 옆에 놓인 DLL을 관리자 권한으로 읽지 않도록).
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let icon = root.join("..").join("src").join("PathDock.App").join("Assets").join("PathDock.ico");

@@ -14,7 +14,7 @@ cargo test --lib -- --ignored    # 휴지통 삭제(항목 1개가 남음), 일�
 ```
 
 - 요구 사항: Windows 10 1809 이상, Rust stable(MSVC). 1.100.0에서 확인했다.
-- 데이터 폴더: `%APPDATA%\PathDock.Rust` (원본과 따로 둔다. 처음 실행 때만 원본 `settings.json`을 읽어 온다). `PATHDOCK_DATA_DIR`로 바꿀 수 있다.
+- 데이터 폴더: `%APPDATA%\PathDock.Rust` (원본과 따로 둔다. 처음 실행 때만 원본 `settings.json`을 읽어 온다). 일반 권한으로 실행할 때는 `PATHDOCK_DATA_DIR`로 바꿀 수 있다(관리자 권한이면 무시). 보안 관련 변경은 `CHANGELOG.md`.
 
 ## 구조
 

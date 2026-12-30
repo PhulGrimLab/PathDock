@@ -560,13 +560,14 @@ impl App {
         } else if response.clicked() {
             self.panes[i].click(v, ctrl, shift);
         }
-        if (response.secondary_clicked() || response.drag_started()) && !selected {
+        if (response.secondary_clicked() || response.drag_started_by(egui::PointerButton::Primary)) && !selected {
             self.panes[i].select_only(v);
         }
         if response.clicked() || response.secondary_clicked() {
             ui.memory_mut(|m| m.stop_text_input());
         }
-        if response.drag_started() {
+        // 오른쪽·가운데 버튼 끌기는 확인 없이 이동하지 않는다.
+        if response.drag_started_by(egui::PointerButton::Primary) {
             response.dnd_set_drag_payload(DragFiles(self.panes[i].selected_paths()));
         }
         if item.is_dir {

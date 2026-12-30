@@ -233,11 +233,12 @@ impl Parser {
             'T' => b.scroll_down(count),
             'r' => b.set_scroll_region(count - 1, self.p(1, b.rows as u32) as usize - 1),
             'm' => self.sgr(b),
-            'n' if mode == 6 => ev.push(ParserEvent::Reply(format!("\x1b[{};{}R", b.cursor_y + 1, b.cursor_x.min(b.cols - 1) + 1))),
-            'n' if mode == 5 => ev.push(ParserEvent::Reply("\x1b[0n".into())),
-            'c' => {
-                let reply = if self.prefix == Some('>') { "\x1b[>0;0;0c" } else { "\x1b[?1;0c" };
-                ev.push(ParserEvent::Reply(reply.into()));
+            'n' if mode == 6 => reply(ev, format!("\x1b[{};{}R", b.cursor_y + 1, b.cursor_x.min(b.cols - 1) + 1)),
+            'n' if mode == 5 => reply(ev, "\x1b[0n".into()),
+            // 다른 접두사(`?` 등)는 질의가 아니라 응답 모양이다.
+            'c' if matches!(self.prefix, None | Some('>')) => {
+                let text = if self.prefix == Some('>') { "\x1b[>0;0;0c" } else { "\x1b[?1;0c" };
+                reply(ev, text.into());
             }
             _ => {}
         }
@@ -298,7 +299,11 @@ impl Parser {
                     None => "PD:".into(),
                 };
                 let Some((_, path)) = payload.strip_prefix(&prefix).and_then(|r| r.split_once(':')) else { return };
-                let path = path.split('?').next().unwrap_or_default(); // cmd 프롬프트가 붙이는 시각.
+                // cmd 프롬프트는 "?시각"을 붙인다. 명령 실행 중에는 그 뒤에 " - 명령"이 붙으므로 신호로 보지 않는다.
+                let (path, time) = path.split_once('?').unwrap_or((path, ""));
+                if !time.chars().all(|c| c.is_ascii_digit() || " :.,".contains(c)) {
+                    return;
+                }
                 if !path.is_empty() {
                     ev.push(ParserEvent::Cwd(path.to_string()));
                 }
@@ -312,6 +317,15 @@ impl Parser {
             "133" if self.marker_token.is_none() && payload.starts_with('A') => ev.push(ParserEvent::Prompt),
             _ => {} // OSC 52(클립보드 쓰기) 등은 무시한다.
         }
+    }
+}
+
+/// 한 번에 받은 출력에 대한 응답 수 상한. 질의를 가득 담은 파일이 셸 입력을 채우지 않게 한다.
+const MAX_REPLIES: usize = 16;
+
+fn reply(ev: &mut Vec<ParserEvent>, text: String) {
+    if ev.iter().filter(|e| matches!(e, ParserEvent::Reply(_))).count() < MAX_REPLIES {
+        ev.push(ParserEvent::Reply(text));
     }
 }
 

@@ -65,6 +65,12 @@ pub fn known_folder(id: &GUID) -> Option<String> {
     }
 }
 
+/// .NET 런타임이 시작할 때 임의의 DLL을 읽어 들이게 하는 환경 변수. 일반 권한이 사용자 환경 변수로 넣을 수 있다.
+pub fn is_runtime_injection_var(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    ["COR_", "CORECLR_", "COMPLUS_", "APPDOMAIN_MANAGER_"].iter().any(|p| name.starts_with(p)) || name == "DOTNET_STARTUP_HOOKS"
+}
+
 pub fn windows_directory() -> String {
     let mut buf = [0u16; 260];
     let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
@@ -309,6 +315,8 @@ pub fn clipboard_files() -> Option<(Vec<String>, bool)> {
         .split(|c| *c == 0)
         .take_while(|s| !s.is_empty())
         .map(String::from_utf16_lossy)
+        // 상대 경로는 이 앱의 작업 폴더 기준으로 해석되므로 받지 않는다.
+        .filter(|f| std::path::Path::new(f).is_absolute())
         .collect();
     let effect = clipboard.get(drop_effect_format()).and_then(|d| Some(u32::from_le_bytes(d.get(0..4)?.try_into().ok()?))).unwrap_or(0);
     (!files.is_empty()).then_some((files, effect & 2 != 0 && effect & 1 == 0))
@@ -425,7 +433,8 @@ pub fn open_calculator() {
         bring_to_front(found);
     } else {
         let windir = windows_directory();
-        shell_execute(&format!(r"{windir}\System32\calc.exe"), None, None, None);
+        // 계산기는 관리자 권한이 필요 없다(프로토콜 처리기는 일반 권한이 바꿀 수 있다).
+        open_as_user(&format!(r"{windir}\System32\calc.exe"));
     }
 }
 
@@ -634,6 +643,18 @@ pub fn save_file_dialog(owner: isize, default_name: &str, initial_dir: &str) -> 
     Some(String::from_utf16_lossy(&file[..len]))
 }
 
+/// 쪽 비율을 지키되 높이가 폭의 4배를 넘지 않게 한다(세로로 긴 쪽이 메모리를 다 쓰지 않도록).
+fn pdf_render_size(page_width: f32, page_height: f32, width: u32) -> (u32, u32) {
+    let ratio = f64::from(page_height.max(1.0)) / f64::from(page_width.max(1.0));
+    let max_height = f64::from(width) * 4.0;
+    let height = f64::from(width) * ratio;
+    if height <= max_height {
+        (width.max(1), (height.round() as u32).max(1))
+    } else {
+        (((max_height / ratio).round() as u32).max(1), max_height as u32)
+    }
+}
+
 /// PDF 첫 쪽을 흰 바탕 PNG로. (png 바이트, 전체 쪽 수)
 pub fn pdf_first_page(path: &str, width: u32) -> Option<(Vec<u8>, u32)> {
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
@@ -649,7 +670,10 @@ pub fn pdf_first_page(path: &str, width: u32) -> Option<(Vec<u8>, u32)> {
         }
         let page = document.GetPage(0)?;
         let options = PdfPageRenderOptions::new()?;
+        let size = page.Size()?;
+        let (width, height) = pdf_render_size(size.Width, size.Height, width);
         options.SetDestinationWidth(width)?;
+        options.SetDestinationHeight(height)?;
         options.SetBackgroundColor(windows::UI::Color { A: 255, R: 255, G: 255, B: 255 })?;
         let stream = InMemoryRandomAccessStream::new()?;
         page.RenderWithOptionsToStreamAsync(&stream, &options)?.join()?;
@@ -679,6 +703,23 @@ mod tests {
         assert!(memory_status().unwrap().1 > 0);
         assert!(windows_version().contains("build"));
         assert!(clock_text().len() > 20);
+    }
+
+    #[test]
+    fn tall_pdf_pages_are_bounded() {
+        assert_eq!(pdf_render_size(200.0, 300.0, 240), (240, 360));
+        let (w, h) = pdf_render_size(3.0, 14400.0, 240);
+        assert!(w >= 1 && h <= 960, "{w}x{h}");
+    }
+
+    #[test]
+    fn runtime_injection_variables() {
+        for bad in ["COR_ENABLE_PROFILING", "cor_profiler_path", "COMPlus_Version", "APPDOMAIN_MANAGER_ASM", "DOTNET_STARTUP_HOOKS"] {
+            assert!(is_runtime_injection_var(bad), "{bad}");
+        }
+        for good in ["PATH", "DOTNET_ROOT", "CORP_PROXY"] {
+            assert!(!is_runtime_injection_var(good), "{good}");
+        }
     }
 
     #[test]

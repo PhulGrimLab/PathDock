@@ -10,7 +10,7 @@ use pathdock::explorer::{self, DriveEntry, FolderSizeCache, FolderStats, Freshne
 use pathdock::paths::{Direction, SyncDecision, decide_sync};
 use pathdock::settings::{AppSettings, ExplorerLayout, FavoriteEntry, PANE_COUNT, SettingsService, TerminalShell};
 use pathdock::terminal::SessionEvent;
-use pathdock::terminal::text::join_paths;
+use pathdock::terminal::text::{join_paths, quote_path};
 use pathdock::{fileops, loc, logger, paths, win};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -336,6 +336,11 @@ impl App {
     }
 
     pub fn navigate(&mut self, pane: usize, path: &str, origin: Origin, select: Option<String>) {
+        // 정리(normalize)하면 끝의 점이 사라져 옆 폴더가 열린다.
+        if let Err(e) = fileops::check_exact_path(path.trim_end_matches('\\')) {
+            self.warn(e.to_string());
+            return;
+        }
         let p = &mut self.panes[pane];
         let Some(path) = paths::normalize(path) else {
             self.warn(loc::ts(format!("폴더를 열 수 없습니다: {path}"), format!("Cannot open the folder: {path}")));
@@ -436,7 +441,14 @@ impl App {
         session.cancel_pending(); // 새 목적지가 이전에 보류한 이동을 대신한다.
         match decide_sync(self.settings.sync_mode, Direction::ExplorerToTerminal, &path, false, current.as_deref()) {
             SyncDecision::Deliver(p) => {
-                session.request_cd(&p);
+                if session.can_cd(&p) {
+                    session.request_cd(&p);
+                } else {
+                    self.warn(loc::t(
+                        "이 경로는 터미널에 안전하게 보낼 수 없어 이동하지 않았습니다",
+                        "This path cannot be sent to the terminal safely, so it did not change folder",
+                    ));
+                }
             }
             SyncDecision::Warn(m) => self.warn(m),
             SyncDecision::Ignore => {}
@@ -652,6 +664,8 @@ impl App {
     fn open_item(&mut self, pane: usize, path: &str, is_dir: bool) {
         if is_dir {
             self.navigate(pane, path, Origin::User, None);
+        } else if let Err(e) = fileops::check_exact_path(path) {
+            self.warn(e.to_string());
         } else if win::open_file(path, "open") == win::LaunchResult::Failed {
             let name = paths::leaf(path);
             self.warn(loc::ts(
@@ -836,9 +850,16 @@ impl App {
                     self.warn(loc::t("터미널이 종료되어 경로를 입력할 수 없습니다", "The terminal has exited; the path cannot be typed"));
                 } else if let Some(session) = &tab.session {
                     let text = join_paths(&files, tab.shell);
+                    let skipped = files.iter().any(|f| quote_path(f, tab.shell).is_none());
                     if !text.is_empty() {
                         session.send_input(&text);
                         self.terminal.focus_requested = true;
+                    }
+                    if skipped {
+                        self.warn(loc::t(
+                            "안전하게 입력할 수 없는 경로는 터미널에 넣지 않았습니다",
+                            "Paths that cannot be typed safely were left out",
+                        ));
                     }
                 }
             }

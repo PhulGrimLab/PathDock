@@ -4,6 +4,7 @@ pub mod pty;
 pub mod screen;
 pub mod text;
 
+use windows::Win32::UI::Shell::FOLDERID_ProgramFiles;
 use crate::settings::TerminalShell;
 use crate::{logger, paths};
 use parser::{Parser, ParserEvent};
@@ -56,6 +57,13 @@ fn new_token() -> String {
     format!("{:032x}", unsafe { CoCreateGuid() }.map(|g| g.to_u128()).unwrap_or_default())
 }
 
+/// 관리자만 쓸 수 있는 모듈 폴더. 사용자 모듈 폴더의 모듈(PSReadLine 등)은 -NoProfile이어도 자동으로
+/// 로드되므로, 시작 전에 환경 변수로 검색 경로를 이것만 남긴다(-Command에서 바꾸면 이미 늦다).
+fn system_module_path(system: &str) -> String {
+    let program_files = crate::win::known_folder(&FOLDERID_ProgramFiles).unwrap_or_else(|| r"C:\Program Files".into());
+    format!(r"{system}\WindowsPowerShell\v1.0\Modules;{program_files}\WindowsPowerShell\Modules")
+}
+
 pub fn shell_integration_command(token: &str) -> String {
     format!(
         "$global:__pdT='{token}';$global:__pdN=0;$global:__pdOrigPrompt=$function:prompt;\
@@ -64,14 +72,19 @@ pub fn shell_integration_command(token: &str) -> String {
     )
 }
 
-pub fn change_directory_command(shell: TerminalShell, path: &str) -> String {
-    match shell {
+/// 자동으로 보낼 수 없는 경로면 None.
+pub fn change_directory_command(shell: TerminalShell, path: &str) -> Option<String> {
+    // 제어 문자는 명령을 끊고, cmd는 따옴표 안의 %변수%도 펼친다.
+    if path.chars().any(char::is_control) || (shell == TerminalShell::CommandPrompt && text::expands_in_cmd(path)) {
+        return None;
+    }
+    Some(match shell {
         TerminalShell::CommandPrompt => {
             let verb = if path.starts_with(r"\\") { "pushd" } else { "cd /d" };
             format!("{verb} \"{path}\"\r")
         }
         TerminalShell::PowerShell => format!("Set-Location -LiteralPath '{}'\r", text::escape_single_quoted(path)),
-    }
+    })
 }
 
 impl Shared {
@@ -85,10 +98,14 @@ impl Shared {
     fn inject_cd(&self, path: &str) {
         let command = {
             let mut s = self.state.lock().unwrap();
+            let Some(command) = change_directory_command(s.shell, path) else {
+                logger::warn(format!("터미널로 보낼 수 없는 경로: {path}"));
+                return;
+            };
             s.expected = paths::normalize(path);
             s.heading = s.expected.clone();
             s.set_idle(false);
-            change_directory_command(s.shell, path)
+            command
         };
         logger::info(format!("터미널 cd 주입: {path}"));
         self.write(&format!("\x1b{command}"));
@@ -176,6 +193,8 @@ impl Session {
         });
         let system = system_directory();
         // 관리자 권한 셸이므로 일반 권한이 바꿀 수 있는 프로필(-NoProfile)과 AutoRun(/D)은 실행하지 않는다.
+        let modules = system_module_path(&system);
+        let power_shell_env = [("PSModulePath", modules.as_str())];
         let (command, env): (String, &[(&str, &str)]) = match shell {
             // -EncodedCommand는 PowerShell 5.1이 CLIXML을 출력해 화면을 더럽히므로 -Command로 넘긴다.
             TerminalShell::PowerShell => (
@@ -183,7 +202,7 @@ impl Session {
                     "\"{system}\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass -Command \"{}\"",
                     shell_integration_command(&token)
                 ),
-                &[],
+                &power_shell_env,
             ),
             // cmd는 현재 폴더의 실행 파일을 먼저 찾는다. 관리자 권한 앱이 폴더를 따라 이동하므로 그 검색을 끈다.
             TerminalShell::CommandPrompt => (
@@ -241,6 +260,10 @@ impl Session {
     /// 보류한 이동을 버린다(그 뒤에 목적지가 바뀌었을 때).
     pub fn cancel_pending(&self) {
         self.state().pending = None;
+    }
+
+    pub fn can_cd(&self, path: &str) -> bool {
+        change_directory_command(self.state().shell, path).is_some()
     }
 
     /// 셸을 path로 이동시킨다. 실행 중이면 마지막 요청만 보류했다가 다음 프롬프트에 적용하고 false.
@@ -325,6 +348,21 @@ mod tests {
     }
 
     #[test]
+    fn running_command_title_is_not_a_prompt() {
+        let mut s = Screen::new(10, 3);
+        let mut p = Parser::with_token("abc");
+        assert!(feed(&mut s, &mut p, b"\x1b]0;PD:abc:0:C:\\x?12:00:00.00 - ping -n 3 127.0.0.1\x07").is_empty());
+    }
+
+    #[test]
+    fn device_queries_are_limited() {
+        let mut s = Screen::new(10, 3);
+        let mut p = Parser::with_token("abc");
+        assert!(feed(&mut s, &mut p, b"\x1b[?1;0c").is_empty());
+        assert_eq!(feed(&mut s, &mut p, &b"\x1b[c".repeat(1000)).len(), 16);
+    }
+
+    #[test]
     fn title_marker_needs_token() {
         let mut s = Screen::new(10, 3);
         let mut p = Parser::with_token("abc");
@@ -341,7 +379,18 @@ mod tests {
         assert_eq!(quote_path(r"C:\a b\it's", TerminalShell::PowerShell).unwrap(), r"'C:\a b\it''s'");
         assert_eq!(quote_path(r"C:\a&b", TerminalShell::CommandPrompt).unwrap(), "\"C:\\a&b\"");
         assert_eq!(quote_path("a\nb", TerminalShell::PowerShell), None);
-        assert_eq!(change_directory_command(TerminalShell::CommandPrompt, r"\\s\h"), "pushd \"\\\\s\\h\"\r");
+        assert_eq!(change_directory_command(TerminalShell::CommandPrompt, r"\\s\h").unwrap(), "pushd \"\\\\s\\h\"\r");
+        assert_eq!(change_directory_command(TerminalShell::CommandPrompt, r"C:\%E%"), None);
+        assert!(change_directory_command(TerminalShell::CommandPrompt, r"C:\100%").is_some());
+        assert_eq!(change_directory_command(TerminalShell::PowerShell, "C:\\a\rcalc"), None);
+        assert_eq!(quote_path(r"C:\%E%", TerminalShell::CommandPrompt), None);
+        for quote in ['\u{201C}', '\u{201D}', '\u{201E}'] {
+            let quoted = quote_path(&format!(r"C:\a{quote}"), TerminalShell::PowerShell).unwrap();
+            assert!(quoted.starts_with('\''), "{quoted}");
+        }
+        let modules = system_module_path(r"C:\Windows\System32");
+        let profile = crate::win::user_profile().to_lowercase();
+        assert!(modules.split(';').all(|p| !p.to_lowercase().starts_with(&profile)), "{modules}");
         assert_eq!(tab_title(TerminalShell::PowerShell, Some(r"C:\")), "PowerShell · C:");
         assert_eq!(tab_title(TerminalShell::CommandPrompt, None), "cmd");
     }
@@ -393,3 +442,4 @@ mod tests {
         real_shell(TerminalShell::CommandPrompt, "ping -n 3 127.0.0.1 >nul");
     }
 }
+

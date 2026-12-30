@@ -46,8 +46,12 @@ fn size(cols: usize, rows: usize) -> COORD {
 }
 
 /// 현재 환경에 extra를 덮어쓴 환경 블록.
-fn environment_block(extra: &[(&str, &str)]) -> Vec<u16> {
-    let mut vars: std::collections::BTreeMap<String, (String, String)> = std::env::vars_os()
+fn environment_block(
+    base: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    extra: &[(&str, &str)],
+) -> Vec<u16> {
+    let mut vars: std::collections::BTreeMap<String, (String, String)> = base
+        .filter(|(k, _)| !crate::win::is_runtime_injection_var(&k.to_string_lossy()))
         .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
         .map(|(k, v)| (k.to_uppercase(), (k, v)))
         .collect();
@@ -157,7 +161,7 @@ unsafe fn start_process(console: HPCON, command_line: &str, cwd: Option<&str>, e
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         si.lpAttributeList = list;
         let mut command: Vec<u16> = command_line.encode_utf16().chain([0]).collect();
-        let environment = (!extra_env.is_empty()).then(|| environment_block(extra_env));
+        let environment = environment_block(std::env::vars_os(), extra_env);
         let cwd = cwd.map(HSTRING::from);
         let mut pi = PROCESS_INFORMATION::default();
         let result = UpdateProcThreadAttribute(
@@ -177,7 +181,7 @@ unsafe fn start_process(console: HPCON, command_line: &str, cwd: Option<&str>, e
                 None,
                 false,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                environment.as_ref().map(|e| e.as_ptr().cast()),
+                Some(environment.as_ptr().cast()),
                 cwd.as_ref().map_or(windows::core::PCWSTR::null(), |c| windows::core::PCWSTR(c.as_ptr())),
                 &si.StartupInfo,
                 &mut pi,
@@ -201,5 +205,19 @@ impl Drop for Pty {
         if let Some(h) = self.console.lock().unwrap().take() {
             std::thread::spawn(move || unsafe { ClosePseudoConsole(HPCON(h)) });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environment_drops_injection_variables_and_applies_overrides() {
+        let base = [("Path", "a"), ("COR_PROFILER_PATH", "evil.dll"), ("PSModulePath", "user")];
+        let base = base.iter().map(|(k, v)| (k.into(), v.into()));
+        let block = String::from_utf16(&environment_block(base, &[("PSModulePath", "system")])).unwrap();
+        let vars: Vec<&str> = block.split('\0').filter(|s| !s.is_empty()).collect();
+        assert_eq!(vars, ["Path=a", "PSModulePath=system"]);
     }
 }

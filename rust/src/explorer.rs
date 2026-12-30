@@ -297,7 +297,7 @@ pub fn is_text(name: &str) -> bool {
 
 /// 관리자 권한 앱에서 문서류는 일반 권한(탐색기)으로 열고, 실행 파일/스크립트는 그대로 실행한다.
 pub fn opens_as_normal_user(name: &str) -> bool {
-    !extension(name).is_empty() && !in_list(name, "exe com bat cmd msi msc scr cpl ps1 vbs vbe wsf lnk")
+    !in_list(name, "exe com bat cmd msi msc scr cpl ps1 vbs vbe wsf lnk")
 }
 
 /// 천 단위 쉼표.
@@ -573,7 +573,8 @@ mod tests {
         assert_eq!(group_digits(1234567), "1,234,567");
         assert!(opens_as_normal_user("a.PDF"));
         assert!(!opens_as_normal_user("a.Exe"));
-        assert!(!opens_as_normal_user("Makefile"));
+        assert!(opens_as_normal_user("Makefile"));
+        assert!(opens_as_normal_user("a.exe."));
         assert_eq!(categorize("x.RS", false), FileCategory::Code);
     }
 

@@ -231,9 +231,14 @@ pub fn escape_single_quoted(text: &str) -> String {
         .collect()
 }
 
-/// 터미널 입력줄에 넣을 경로. 제어 문자가 있으면 None.
+/// cmd가 `%이름%`으로 펼칠 수 있는 경로인지.
+pub fn expands_in_cmd(path: &str) -> bool {
+    path.matches('%').count() >= 2
+}
+
+/// 터미널 입력줄에 넣을 경로. 제어 문자가 있거나 안전하게 감쌀 수 없으면 None.
 pub fn quote_path(path: &str, shell: TerminalShell) -> Option<String> {
-    if path.is_empty() || path.chars().any(char::is_control) {
+    if path.is_empty() || path.chars().any(char::is_control) || (shell == TerminalShell::CommandPrompt && expands_in_cmd(path)) {
         return None;
     }
     Some(match shell {
@@ -241,7 +246,7 @@ pub fn quote_path(path: &str, shell: TerminalShell) -> Option<String> {
             format!("\"{}\"", path.replace('"', ""))
         }
         TerminalShell::PowerShell
-            if path.contains(|c| " \t&()[]{}^=;!'+,`~@#$%\u{2018}\u{2019}\u{201A}\u{201B}".contains(c)) =>
+            if path.contains(|c| " \t&()[]{}^=;!'+,`~@#$%\u{2018}\u{2019}\u{201A}\u{201B}\u{201C}\u{201D}\u{201E}".contains(c)) =>
         {
             format!("'{}'", escape_single_quoted(path))
         }

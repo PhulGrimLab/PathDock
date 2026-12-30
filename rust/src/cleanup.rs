@@ -8,7 +8,8 @@ use std::time::{Duration, SystemTime};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_INFO_EX,
-    FILE_DISPOSITION_INFO_EX_FLAGS, FileDispositionInfoEx, SetFileInformationByHandle,
+    FILE_DISPOSITION_INFO_EX_FLAGS, FileDispositionInfoEx, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
+    FileDispositionInfo,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
@@ -193,15 +194,21 @@ fn visit(root: &str, dir: &Path, spec: &FolderSpec, cutoff: Option<SystemTime>, 
 
 /// 열거한 뒤 상위 폴더가 정션으로 바뀔 수 있으므로, 연 핸들이 root 안에 있는지 확인하고 그 핸들로 지운다.
 fn delete_inside(root: &str, path: &Path) -> bool {
+    delete_handle_inside(root, path, false)
+}
+
+/// allow_link면 reparse point 자체(파일 링크, 클라우드 파일)도 지운다. 가리키는 대상은 건드리지 않는다.
+pub fn delete_handle_inside(root: &str, path: &Path, allow_link: bool) -> bool {
     const DELETE: u32 = 0x0001_0000;
     const READ_ATTRIBUTES: u32 = 0x80;
+    const WRITE_ATTRIBUTES: u32 = 0x100;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     if crate::fileops::check_exact_path(&path.to_string_lossy()).is_err() {
         return false;
     }
     let Ok(file) = std::fs::OpenOptions::new()
-        .access_mode(DELETE | READ_ATTRIBUTES)
+        .access_mode(DELETE | READ_ATTRIBUTES | WRITE_ATTRIBUTES)
         .share_mode(7)
         .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
         .open(path)
@@ -209,21 +216,50 @@ fn delete_inside(root: &str, path: &Path) -> bool {
         return false;
     };
     let inside = paths::final_path(&file).is_some_and(|p| p.to_uppercase().starts_with(&format!("{}\\", root.to_uppercase())));
-    if !inside || !file.metadata().is_ok_and(|m| !is_link(&m)) {
+    if !inside || !file.metadata().is_ok_and(|m| allow_link || !is_link(&m)) {
         return false;
     }
     let info = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_INFO_EX_FLAGS(FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0),
     };
-    unsafe {
+    let posix = unsafe {
         SetFileInformationByHandle(
             HANDLE(file.as_raw_handle()),
             FileDispositionInfoEx,
             std::ptr::from_ref(&info).cast(),
             size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
         )
+    };
+    posix.is_ok() || delete_on_close(&file)
+}
+
+/// FAT/exFAT나 일부 네트워크 드라이브는 위 방식을 지원하지 않는다. 같은 핸들에 예전 방식으로 표시한다.
+fn delete_on_close(file: &std::fs::File) -> bool {
+    let Ok(meta) = file.metadata() else { return false };
+    let mut permissions = meta.permissions();
+    let readonly = permissions.readonly();
+    if readonly {
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        if file.set_permissions(permissions.clone()).is_err() {
+            return false;
+        }
     }
-    .is_ok()
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let done = unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfo,
+            std::ptr::from_ref(&info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    }
+    .is_ok();
+    if !done && readonly {
+        permissions.set_readonly(true);
+        let _ = file.set_permissions(permissions);
+    }
+    done
 }
 
 /// delete가 false면 크기만 센다.

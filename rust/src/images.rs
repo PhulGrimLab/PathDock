@@ -10,6 +10,9 @@ pub const THUMBNAIL: u32 = 240;
 pub const VIEWER: u32 = 1600;
 pub const VIEWER_MAX: u32 = 6000;
 const CACHE_LIMIT: usize = 80;
+/// 보관하는 그림의 총 크기 상한.
+const CACHE_BYTES: usize = 512 * 1024 * 1024;
+const DECODE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
@@ -67,10 +70,12 @@ pub struct Previews {
 fn decode(bytes: &[u8], max_width: u32, max_side: u32) -> Option<(ColorImage, u32, u32)> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(1024 * 1024 * 1024);
+    limits.max_alloc = Some(DECODE_LIMIT_BYTES);
     reader.limits(limits);
     let decoded = reader.decode().ok()?;
     let (w, h) = (decoded.width(), decoded.height());
+    // 썸네일은 아주 긴 그림도 폭의 4배 높이까지만.
+    let max_side = if max_width <= THUMBNAIL { max_side.min(max_width.saturating_mul(4)) } else { max_side };
     let max_width = max_width.min(max_side);
     let small = if w > max_width || h > max_side { decoded.thumbnail(max_width, max_side) } else { decoded };
     let rgba = small.into_rgba8();
@@ -141,6 +146,23 @@ impl Previews {
             if let Some(slot) = self.cache.get_mut(&key) {
                 *slot = value;
             }
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        let sizes: Vec<usize> = self
+            .order
+            .iter()
+            .map(|k| match self.cache.get(k) {
+                Some(Preview::Picture(p)) => p.texture.byte_size(),
+                _ => 0,
+            })
+            .collect();
+        for _ in 0..evict_count(&sizes, CACHE_BYTES) {
+            if let Some(old) = self.order.pop_front() {
+                self.cache.remove(&old);
+            }
         }
     }
 
@@ -171,5 +193,37 @@ impl Previews {
 
     pub fn text(&mut self, item: &FileItem, ctx: &egui::Context) -> Preview {
         self.request(Self::key(item, 0), ctx)
+    }
+}
+
+/// 오래된 것부터 몇 개를 버려야 budget 이하가 되는지. 가장 최근 것은 남긴다.
+fn evict_count(sizes: &[usize], budget: usize) -> usize {
+    let mut total: usize = sizes.iter().sum();
+    let mut count = 0;
+    while total > budget && count + 1 < sizes.len() {
+        total -= sizes[count];
+        count += 1;
+    }
+    count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_is_bounded_by_bytes() {
+        assert_eq!(evict_count(&[10, 10, 10], 30), 0);
+        assert_eq!(evict_count(&[10, 10, 10], 25), 1);
+        assert_eq!(evict_count(&[10, 10, 99], 25), 2);
+    }
+
+    #[test]
+    fn tall_thumbnails_are_bounded() {
+        let mut png = Vec::new();
+        image::RgbaImage::new(10, 4000).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let (small, _, h) = decode(&png, THUMBNAIL, 16384).unwrap();
+        assert!(small.height() <= 960 && h == 4000, "{}", small.height());
+        assert_eq!(decode(&png, VIEWER, 16384).unwrap().0.height(), 4000);
     }
 }

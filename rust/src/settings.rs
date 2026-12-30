@@ -1,5 +1,6 @@
 //! 설정(settings.json). 형식(PascalCase 키, 열거형은 문자열)은 C#판과 같다.
 //! C#판과 같이 쓰면 서로 덮어쓰므로 데이터 폴더는 따로(%APPDATA%\PathDock.Rust) 두고, 처음 실행 때만 C#판 설정을 읽어 온다.
+use windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
 use crate::{logger, paths};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -155,16 +156,26 @@ fn parse(text: &str) -> Result<AppSettings, serde_json::Error> {
     Ok(serde_json::from_value::<AppSettings>(v)?.sanitize())
 }
 
-/// 데이터 폴더. 환경 변수 PATHDOCK_DATA_DIR이 있으면 그것을 쓴다.
+/// 데이터 폴더. 일반 권한으로 실행할 때는 PATHDOCK_DATA_DIR로 바꿀 수 있다.
 pub fn data_dir() -> PathBuf {
-    match std::env::var("PATHDOCK_DATA_DIR") {
-        Ok(v) if !v.trim().is_empty() => PathBuf::from(v),
-        _ => appdata().join("PathDock.Rust"),
-    }
+    choose_data_dir(data_dir_override(crate::win::is_elevated()), appdata())
+}
+
+/// 관리자 권한이면 무시한다. 일반 권한이 사용자 환경 변수로 쓰기 위치를 바꿀 수 있기 때문이다.
+fn data_dir_override(elevated: bool) -> Option<PathBuf> {
+    let value = std::env::var("PATHDOCK_DATA_DIR").ok().filter(|v| !v.trim().is_empty())?;
+    (!elevated).then(|| PathBuf::from(value))
+}
+
+fn choose_data_dir(over: Option<PathBuf>, appdata: PathBuf) -> PathBuf {
+    over.unwrap_or_else(|| appdata.join("PathDock.Rust"))
 }
 
 fn appdata() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    let from_env = || std::env::var_os("APPDATA").map(PathBuf::from);
+    let known = || crate::win::known_folder(&FOLDERID_RoamingAppData).map(PathBuf::from);
+    let found = if crate::win::is_elevated() { known() } else { from_env() };
+    found.unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub struct SettingsService {
@@ -176,7 +187,7 @@ pub struct SettingsService {
 impl SettingsService {
     pub fn new(dir: &Path) -> Self {
         let _ = std::fs::create_dir_all(dir);
-        let import_from = std::env::var_os("PATHDOCK_DATA_DIR")
+        let import_from = data_dir_override(crate::win::is_elevated())
             .is_none()
             .then(|| appdata().join("PathDock").join("settings.json"));
         Self { file: dir.join("settings.json"), import_from }
@@ -260,5 +271,20 @@ mod tests {
     #[test]
     fn instance_name_ignores_case_and_trailing_separator() {
         assert_eq!(single_instance_name(Path::new(r"C:\Data\")), single_instance_name(Path::new(r"c:\data")));
+    }
+}
+
+#[cfg(test)]
+mod data_dir_tests {
+    use super::*;
+
+    #[test]
+    fn elevated_process_ignores_the_data_folder_variable() {
+        // 다른 테스트가 쓰지 않는 값만 넣고 바로 지운다.
+        // SAFETY: 이 변수를 읽는 테스트는 이것뿐이다.
+        unsafe { std::env::set_var("PATHDOCK_DATA_DIR", r"C:\elsewhere") };
+        assert_eq!(data_dir_override(false), Some(PathBuf::from(r"C:\elsewhere")));
+        assert_eq!(data_dir_override(true), None);
+        unsafe { std::env::remove_var("PATHDOCK_DATA_DIR") };
     }
 }

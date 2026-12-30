@@ -86,6 +86,13 @@ fn on_screen(left: f64, top: f64, width: f64) -> bool {
 }
 
 fn main() -> eframe::Result {
+    // 스레드를 만들기 전에 지운다. 이 앱이 띄우는 관리자 권한 프로세스에 물려주지 않는다.
+    for (name, _) in std::env::vars_os() {
+        if win::is_runtime_injection_var(&name.to_string_lossy()) {
+            // SAFETY: 아직 스레드가 하나뿐이다.
+            unsafe { std::env::remove_var(&name) };
+        }
+    }
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
     let Some(single) = win::SingleInstance::acquire(&single_instance_name(&dir)) else { return Ok(()) };

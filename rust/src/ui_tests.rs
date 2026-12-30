@@ -427,3 +427,49 @@ fn screenshots() {
         a.dialog = Some(Dialog::confirm("삭제", "'data.bin'을(를) 휴지통으로 보낼까요?", Action::Quit));
     });
 }
+
+#[test]
+fn right_button_drag_does_not_move_files() {
+    let mut f = Fixture::new("rdrag");
+    f.ready();
+    let work = PathBuf::from(f.work.clone());
+    let (from, to) = (f.center("note.txt"), f.center("alpha"));
+    // 이미 선택한 파일을 끄는 경우: 선택이 있어야 옮길 대상이 생긴다.
+    for pressed in [true, false] {
+        f.harness.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        f.step();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    for _ in 0..20 {
+        f.step(); // 두 번 누르기로 묶이지 않게 시간을 보낸다.
+    }
+    let button = egui::PointerButton::Secondary;
+    let modifiers = Modifiers::NONE;
+    f.harness.event(egui::Event::PointerMoved(from));
+    f.harness.event(egui::Event::PointerButton { pos: from, button, pressed: true, modifiers });
+    f.step();
+    for t in [0.3, 0.6, 1.0] {
+        f.harness.event(egui::Event::PointerMoved(from.lerp(to, t)));
+        f.step();
+    }
+    f.harness.event(egui::Event::PointerButton { pos: to, button, pressed: false, modifiers });
+    for _ in 0..30 {
+        f.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(work.join("note.txt").is_file() && !work.join("alpha").join("note.txt").exists());
+}
+
+#[test]
+fn folder_ending_in_a_dot_is_not_replaced_by_its_sibling() {
+    let mut f = Fixture::new("dotnav");
+    f.ready();
+    let dotted = format!("{}.", paths::join(&f.work, "alpha"));
+    let before = f.app().panes[0].path().to_string();
+    f.app().actions.push(Action::Navigate(0, dotted));
+    for _ in 0..30 {
+        f.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(f.app().panes[0].path(), before);
+}

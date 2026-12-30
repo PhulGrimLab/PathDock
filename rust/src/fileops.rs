@@ -1,10 +1,11 @@
 //! 파일 조작: 이름 검사/변경, 새 폴더, 복사/이동(진행률·취소), 휴지통 삭제, 끌어 놓기 규칙.
 //! 링크(정션/심볼릭 링크)인 폴더는 따라가지 않는다. 호출 스레드 제한은 없고, 오래 걸리는 작업은 UI 스레드 밖에서 부른다.
+use crate::cleanup::delete_handle_inside;
 use crate::explorer::{DriveKind, drive_kind};
 use crate::{loc, paths};
 use std::ffi::c_void;
 use std::io;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Storage::FileSystem::{
@@ -44,7 +45,9 @@ pub fn validate_name(name: &str) -> Option<&'static str> {
         return Some(loc::t("이름은 마침표나 공백으로 끝날 수 없습니다.", "A name cannot end with a period or a space."));
     }
     let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ').to_ascii_uppercase();
-    let numbered = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && matches!(stem.as_bytes()[3], b'1'..=b'9');
+    let numbered = stem.chars().count() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && matches!(stem.chars().last(), Some('1'..='9' | '¹' | '²' | '³'));
     if numbered || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {
         return Some(loc::t(
             "Windows 예약 이름(CON, PRN, AUX, NUL, COM1~9, LPT1~9)은 쓸 수 없습니다.",
@@ -184,7 +187,27 @@ pub fn check_exact_path(path: &str) -> io::Result<()> {
             format!("Names ending in a dot or space can be mistaken for another item, so nothing was done: {path}"),
         ));
     }
+    if has_unreadable_twin(path) {
+        return Err(err(
+            format!("이름을 읽을 수 없는 다른 항목과 구별되지 않아 작업하지 않습니다: {path}"),
+            format!("It cannot be told apart from an item whose name cannot be read, so nothing was done: {path}"),
+        ));
+    }
     Ok(())
+}
+
+/// 깨진 UTF-16 이름은 U+FFFD로 바뀌어 보인다. 같은 이름으로 보이는 항목이 옆에 있으면 작업 대상이 뒤바뀔 수 있다.
+fn has_unreadable_twin(path: &str) -> bool {
+    let name = paths::leaf(path);
+    if !name.contains('\u{FFFD}') {
+        return false;
+    }
+    let Some(parent) = paths::parent(path) else { return false };
+    std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name().to_str().is_none() && e.file_name().to_string_lossy() == name)
 }
 
 /// 파일 하나 복사. CopyFileExW는 속성, 수정 시각, 대체 데이터 스트림(Zone.Identifier 포함)을 함께 옮긴다.
@@ -227,8 +250,35 @@ fn stamp(path: &Path) -> io::Result<Stamp> {
     Ok((m.file_size(), m.last_write_time()))
 }
 
+/// 복사하는 동안 대상 폴더를 삭제 공유 없이 열어 둔다. 다른 프로그램이 정션으로 바꿔치기해
+/// 관리자 권한으로 엉뚱한 곳에 쓰게 만들 수 없게 한다.
+fn hold_dir(path: &str) -> io::Result<std::fs::File> {
+    const LIST_DIRECTORY: u32 = 0x1;
+    const SHARE_READ_WRITE: u32 = 0x3;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let dir = std::fs::OpenOptions::new()
+        .access_mode(LIST_DIRECTORY)
+        .share_mode(SHARE_READ_WRITE)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .open(path)?;
+    ensure_not_link(&dir, path)?;
+    Ok(dir)
+}
+
+fn ensure_not_link(dir: &std::fs::File, path: &str) -> io::Result<()> {
+    if dir.metadata()?.file_attributes() & paths::ATTR_REPARSE != 0 {
+        return Err(err(
+            format!("복사하는 중에 대상 폴더가 링크로 바뀌어 멈췄습니다: {path}"),
+            format!("The destination folder turned into a link during the copy, so it was stopped: {path}"),
+        ));
+    }
+    Ok(())
+}
+
 fn copy_dir(source: &Path, target: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool, done: &mut Copied) -> io::Result<()> {
     std::fs::create_dir(target)?;
+    let held = hold_dir(target)?;
     done.dirs.push(source.to_path_buf());
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
@@ -248,6 +298,7 @@ fn copy_dir(source: &Path, target: &str, progress: &mut dyn FnMut(u64), cancel: 
             copy_dir(&entry.path(), &child, progress, cancel, done)?;
         } else {
             let before = stamp(&entry.path())?;
+            ensure_not_link(&held, target)?; // 비어 있을 때 제자리에서 링크로 바뀌는 경우.
             copy_file(&entry.path().to_string_lossy(), &child, progress, cancel)?;
             done.files.push((entry.path(), before));
         }
@@ -257,6 +308,7 @@ fn copy_dir(source: &Path, target: &str, progress: &mut dyn FnMut(u64), cancel: 
 
 fn copy_into_core(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<(String, Copied)> {
     check_exact_path(source)?;
+    check_exact_path(dest)?;
     let trimmed = source.trim_end_matches('\\');
     let meta = std::fs::metadata(source).map_err(|_| not_found())?;
     let is_dir = meta.is_dir();
@@ -295,6 +347,10 @@ pub fn copy_into(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel
 
 /// 다른 드라이브로 옮긴다: 복사한 뒤, 복사해 둔 그대로인 원본만 지운다.
 fn move_across(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<String> {
+    // 지울 때 벗어나면 안 되는 범위를 복사 전에 정한다. 복사 중에 폴더가 정션으로 바뀌어도 그 너머는 지우지 않는다.
+    let trimmed = source.trim_end_matches('\\');
+    let parent = paths::real_path(&paths::parent(trimmed).ok_or_else(not_found)?);
+    let own = paths::real_path(trimmed);
     let (copied, done) = copy_into_core(source, dest, progress, cancel)?;
     if done.skipped_links {
         return Err(err(
@@ -304,13 +360,15 @@ fn move_across(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: 
     }
     let mut kept = 0;
     for (file, before) in &done.files {
-        if stamp(file).ok() != Some(*before) || remove_copied(file).is_err() {
+        let root = if file == Path::new(source) { &parent } else { &own };
+        if stamp(file).ok() != Some(*before) || !delete_handle_inside(root.trim_end_matches('\\'), file, true) {
             kept += 1;
         }
     }
     // 비어 있는 폴더만 지워진다. 복사 뒤에 생긴 파일이 있으면 남는다.
     for dir in done.dirs.iter().rev() {
-        let _ = std::fs::remove_dir(dir);
+        let root = if dir == Path::new(source) { &parent } else { &own };
+        delete_handle_inside(root.trim_end_matches('\\'), dir, false);
     }
     if kept > 0 || done.dirs.first().is_some_and(|d| d.exists()) {
         return Err(err(
@@ -321,18 +379,9 @@ fn move_across(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: 
     Ok(copied)
 }
 
-fn remove_copied(file: &Path) -> io::Result<()> {
-    std::fs::remove_file(file).or_else(|_| {
-        let mut permissions = std::fs::metadata(file)?.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        std::fs::set_permissions(file, permissions)?;
-        std::fs::remove_file(file)
-    })
-}
-
 pub fn move_into(source: &str, dest: &str, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> io::Result<String> {
     check_exact_path(source)?;
+    check_exact_path(dest)?;
     let meta = std::fs::symlink_metadata(source).map_err(|_| not_found())?;
     let is_dir = meta.file_attributes() & paths::ATTR_DIRECTORY != 0;
     let is_link = meta.file_attributes() & paths::ATTR_REPARSE != 0;
@@ -440,7 +489,7 @@ mod tests {
 
     #[test]
     fn name_validation() {
-        for bad in ["", " ", "..", "a:b", "a\\b", "x.", "x ", "CON", "nul.txt", "com1", "a\u{1}"] {
+        for bad in ["", " ", "..", "COM¹", "lpt³.txt", "a:b", "a\\b", "x.", "x ", "CON", "nul.txt", "com1", "a\u{1}"] {
             assert!(validate_name(bad).is_some(), "{bad:?}");
         }
         for good in ["a", "COM0", "console", "새 폴더", ".git"] {
@@ -522,6 +571,98 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&plain).unwrap(), "plain");
         let _ = std::fs::remove_file(format!(r"\\?\{dotted}"));
         let _ = std::fs::remove_dir_all(paths::join(&std::env::temp_dir().to_string_lossy(), &format!("pd-dot-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn move_across_does_not_delete_through_a_swapped_folder() {
+        let dir = temp_dir("swap");
+        let d = dir.to_string_lossy().into_owned();
+        let no = AtomicBool::new(false);
+        let src = create_folder(&d, "src").unwrap();
+        let a = create_folder(&src, "a").unwrap();
+        std::fs::write(paths::join(&a, "x"), "same").unwrap();
+        let b = create_folder(&src, "b").unwrap();
+        std::fs::write(paths::join(&b, "y"), "y").unwrap();
+        let outside = create_folder(&d, "outside").unwrap();
+        let victim = paths::join(&outside, "x");
+        std::fs::copy(paths::join(&a, "x"), &victim).unwrap(); // 크기와 수정 시각까지 같다.
+        let dest = create_folder(&d, "dest").unwrap();
+        let aside = paths::join(&d, "aside");
+        let mut swapped = false;
+        let result = move_across(&src, &dest, &mut |_| {
+            // 두 번째 파일을 복사할 때(a를 다 읽은 뒤) a를 정션으로 바꾼다.
+            if !swapped && Path::new(&paths::join(&paths::join(&paths::join(&dest, "src"), "b"), "y")).exists() {
+                swapped = true;
+                std::fs::rename(&a, &aside).unwrap();
+                let status = std::process::Command::new("cmd").args(["/c", "mklink", "/J", &a, &outside]).output().unwrap();
+                assert!(status.status.success());
+            }
+        }, &no);
+        assert!(swapped && result.is_err());
+        assert!(Path::new(&victim).exists(), "원본 밖의 파일은 지우지 않는다");
+        let _ = std::fs::remove_dir(&a);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn held_folder_cannot_be_moved() {
+        let dir = temp_dir("hold");
+        let d = dir.to_string_lossy().into_owned();
+        let target = create_folder(&d, "t").unwrap();
+        let held = hold_dir(&target).unwrap();
+        assert!(std::fs::rename(&target, paths::join(&d, "moved")).is_err());
+        drop(held);
+        std::fs::rename(&target, paths::join(&d, "moved")).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn destination_folder_cannot_be_swapped_during_copy() {
+        let dir = temp_dir("destswap");
+        let d = dir.to_string_lossy().into_owned();
+        let no = AtomicBool::new(false);
+        let src = create_folder(&d, "src").unwrap();
+        std::fs::write(paths::join(&src, "f"), "f").unwrap();
+        let dest = create_folder(&d, "dest").unwrap();
+        let target = paths::join(&dest, "src");
+        let mut renamed = None;
+        copy_into(&src, &dest, &mut |_| renamed = Some(std::fs::rename(&target, paths::join(&d, "moved")).is_ok()), &no).unwrap();
+        assert_eq!(renamed, Some(false), "복사 중인 대상 폴더는 옮길 수 없다");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn destinations_ending_in_a_dot_are_refused() {
+        let dir = temp_dir("dotdest");
+        let d = dir.to_string_lossy().into_owned();
+        let no = AtomicBool::new(false);
+        let plain = create_folder(&d, "foo").unwrap();
+        let file = paths::join(&d, "f");
+        std::fs::write(&file, "f").unwrap();
+        let dotted = format!("{plain}.");
+        assert!(move_into(&file, &dotted, &mut |_| {}, &no).is_err());
+        assert!(copy_into(&file, &dotted, &mut |_| {}, &no).is_err());
+        assert!(!Path::new(&paths::join(&plain, "f")).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unreadable_names_are_not_replaced_by_a_lookalike() {
+        use std::os::windows::ffi::OsStringExt;
+        let dir = temp_dir("surrogate");
+        let d = dir.to_string_lossy().into_owned();
+        let no = AtomicBool::new(false);
+        let src = create_folder(&d, "src").unwrap();
+        std::fs::write(Path::new(&src).join(std::ffi::OsString::from_wide(&[0xD800])), "odd").unwrap();
+        let plain = paths::join(&src, "\u{FFFD}");
+        std::fs::write(&plain, "plain").unwrap();
+        let dest = create_folder(&d, "dest").unwrap();
+        assert!(move_across(&src, &dest, &mut |_| {}, &no).is_err());
+        // 목록에서 깨진 이름의 항목을 고르면 이 경로가 넘어온다. 옆의 파일에 작업하면 안 된다.
+        assert!(rename(&plain, "renamed").is_err());
+        assert!(move_into(&plain, &dest, &mut |_| {}, &no).is_err());
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "plain");
         let _ = std::fs::remove_dir_all(dir);
     }
 
